@@ -23,8 +23,8 @@ function storageImage(t, override) {
   return config.services['object-storage'].image;
 }
 
-test('development storage defaults to the production MinIO image', (t) => {
-  assert.equal(storageImage(t), 'minio/minio:latest');
+test('development storage defaults to the digest-pinned MinIO mirror', (t) => {
+  assert.equal(storageImage(t), 'ghcr.io/tsouza/cerberus-mirror/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e');
 });
 
 test('development storage accepts an explicit image mirror or pinned version', (t) => {
@@ -33,5 +33,5 @@ test('development storage accepts an explicit image mirror or pinned version', (
 });
 
 test('an empty storage image override uses the default', (t) => {
-  assert.equal(storageImage(t, ''), 'minio/minio:latest');
+  assert.equal(storageImage(t, ''), 'ghcr.io/tsouza/cerberus-mirror/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e');
 });
