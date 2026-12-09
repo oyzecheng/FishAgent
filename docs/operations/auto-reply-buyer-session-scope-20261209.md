@@ -63,4 +63,11 @@ git diff --check
 
 合入后重新运行 `npm run dev`，predev 会执行迁移 077 并重启 API/Worker。首次需要成功同步当前账号的商品，或重新从平台获取商品详情，建立可信归属；命中旧详情缓存、仅存在本地商品属性，以及没有逐条商品 ID 的消息都不会授权 AI。AI 的原有开启开关和 live 环境限制继续生效，不新增设置入口。
 
-本次不启动携带运营凭证的 dev 服务来做外发验证。临时浏览器、验证服务和隔离数据库验证完成后清理；运营数据卷和运行配置保留。
+本次不启动携带运营凭证的 dev 服务来做外发验证。临时浏览器、验证服务及验证终端已关闭，隔离数据库已删除；运营数据卷和运行配置保留。
+
+## Git 交付记录
+
+- 修复提交：`6eb630dee1032abd0226753022e39c22a6fb1ac9`。
+- [PR #3](https://github.com/oyzecheng/FishAgent/pull/3) 已通过 GitHub 合入，合并提交 `5f5fa06314c73cea16883e4beaaa6ee336bcd7d9`；原 main 工作区已以 `--ff-only` 同步。
+- 合后在 main 执行 admission、真实隔离 PostgreSQL、系统池、owner RPC 和 IM gateway 共 51/51 通过，API/Web typecheck 和 diff 检查通过。
+- 本记录经后续文档 PR 回写；记录 PR 合入后清理功能 worktree、本地/远程功能分支及自己持有的 merge lock。
