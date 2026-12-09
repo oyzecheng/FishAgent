@@ -38,6 +38,7 @@ import { ModelClientService, type ModelClient, type ModelClientRuntimeSnapshot, 
 import { ApiKeyCredentialService } from './credential-store.js';
 import { DashboardService, type DashboardRange } from './dashboard.js';
 import { AutoReplyService, type AutoReplyAcknowledgementEvaluator } from './auto-reply.js';
+import { AutoReplyAdmission } from './auto-reply-admission.js';
 import { ReliableExternalAutoReplySender } from './auto-reply-outbox.js';
 import { AutoReplyAgentSettingsService, resolveAutoReplyAgentDefaults, secondsToMilliseconds } from './auto-reply-agent-settings.js';
 import { ToolCallingAutoReplyAgent } from './auto-reply-agent.js';
@@ -326,6 +327,10 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     if (config.allowInMemory || config.autoReplyPolicyBootstrapDefault !== false) return createDefaultAutoReplyRepairPolicy(accountId, now);
     return parseAutoReplyRepairPolicyBundle(config.autoReplyPolicyJson, accountId);
   });
+  const autoReplyAdmission = new AutoReplyAdmission(store, (adminId, accountId) => xianyuIm.getAutoReplyStartedAt(adminId, accountId), async (adminId, accountId) => {
+    const settings = await autoReplyAgentSettings.get(adminId, accountId);
+    return { ...settings, sendMode: settings.sendMode === 'live' && config.autoReplySendMode === 'live' ? 'live' : 'simulate' };
+  });
   const autoReply = new AutoReplyService(store, messages, async (input) => {
     const auditId = createId();
     await store.recordAudit({ id: auditId, actorType: 'admin', actorId: input.actorId, action: input.action, targetRef: input.targetRef, requestId: input.requestId, traceId: input.traceId, payloadDigest: digestJson(input.payload), accountId: input.accountId, createdAt: new Date().toISOString() });
@@ -367,8 +372,9 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     },
     sender: new ReliableExternalAutoReplySender(store, messages, async (input) => {
       if (!xianyuIm) throw new Error('XIANYU_IM_NOT_READY');
-      return xianyuIm.sendAutoReplyText(input.adminId, input.accountId, input.conversation.id, input.text, input.requestId, input.traceId);
-    }),
+      return xianyuIm.sendAutoReplyText(input.adminId, input.accountId, input.conversation.id, input.text, input.requestId, input.traceId, input.inboundMessageId);
+    }, { admission: autoReplyAdmission }),
+    admission: autoReplyAdmission,
     repairRuntime: autoReplyRepair,
     requireRepairRuntime: true,
   });
@@ -502,7 +508,7 @@ export function createApp(config: AppConfig = loadConfig(), options: CreateAppOp
     if (!isTrustedPaidEvent(event)) return;
     await store.enqueuePaymentEvent({ adminId, accountId, eventRef: event.externalMessageRef, orderNo: extractTrustedOrderNo(event.raw), buyerRef: event.senderRef, itemRef: event.itemRef, conversationRef: event.externalConversationRef, receivedAt: trustedPaymentOccurredAt(event), observedAt: new Date().toISOString() });
     void paymentEventWorker.pollOnce().catch((error) => console.error(JSON.stringify({ component: 'payment-event-worker', event: 'wake_failed', accountId, error: error instanceof Error ? error.message : String(error) })));
-  }, async (adminId, accountId, source) => { await verificationRecoveryBridge?.publish({ adminId, accountId, source }); }, imOwnerClient, options.imClientFactory);
+  }, async (adminId, accountId, source) => { await verificationRecoveryBridge?.publish({ adminId, accountId, source }); }, imOwnerClient, options.imClientFactory, autoReplyAdmission);
   const imOwnerServer = imOwnerClient ? undefined : new XianyuImOwnerServer(imOwnerSecret, xianyuIm, store);
   const passwordOwner = options.verificationRecoveryOwner !== false && !imOwnerClient;
   const passwordLogin = new PasswordLoginService(store, auth, accounts, credentials,

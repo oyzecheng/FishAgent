@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import * as autoReply from '../src/auto-reply.js';
 import * as agent from '../src/auto-reply-agent.js';
 import * as agentConfig from '../src/auto-reply-agent-config.js';
@@ -49,6 +50,7 @@ async function boot(overrides: AnyRecord = {}) {
   const account = await runtime.store.createAccount({ adminId: admin.id, platform: 'xianyu', sellerRef: `semantic-seller-${Date.now()}` });
   const product = await runtime.store.createProduct({ adminId: admin.id, accountId: account.id, externalProductRef: 'semantic-item', title: '语义断言商品', description: '数字资料', defaultReplyTemplate: '你好，{{buyerName}}，{{productTitle}}可拍。', priceMinor: 1_999, status: 'published' });
   const conversation = await runtime.store.createConversation({ adminId: admin.id, accountId: account.id, buyerRef: 'buyer-semantic', buyerDisplayName: 'Buyer', itemRef: product.externalProductRef, itemTitle: product.title, externalConversationRef: `semantic-conversation-${Date.now()}` });
+  await buyerMessageIdentity(runtime.store, admin.id, conversation.id);
   await runtime.listen();
   return { runtime, admin, account, product, conversation };
 }
@@ -99,13 +101,13 @@ test('semantic inbound gateway covers normal, malformed, system, duplicate, and 
   assert.equal(malformed.quarantine?.reasonCode, 'PUSH_PAYLOAD_DECODE_FAILED');
   const { runtime, admin, account, conversation } = await boot();
   try {
-    const event = { accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'semantic-inbound-1.PNM', senderRef: conversation.buyerRef, senderName: 'Buyer', direction: 'inbound', bodyType: 'text', bodyText: '有货吗', occurredAt: '2026-09-26T00:00:01.000Z', sourceEventId: 'source-1', sourceSequence: 1 } as any;
+    const event = { accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'semantic-inbound-1.PNM', senderRef: conversation.buyerRef, senderName: 'Buyer', itemRef: conversation.itemRef, direction: 'inbound', bodyType: 'text', bodyText: '有货吗', occurredAt: new Date().toISOString(), sourceEventId: 'source-1', sourceSequence: 1 } as any;
     const first = await runtime.xianyuIm.handleExternalEvent(admin.id, event);
     const duplicate = await runtime.xianyuIm.handleExternalEvent(admin.id, event);
     assert.equal(first.created, true); assert.equal(first.autoReply?.run.status, 'persisted'); assert.equal(duplicate.created, false);
     const messages = await runtime.messages.listMessages(admin.id, conversation.id, { limit: 20 });
     assert.equal(messages.items.filter((message) => message.direction === 'inbound').length, 1);
-    const system = await runtime.store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'system', bodyType: 'text', bodyText: '平台提醒', source: 'system' });
+    const system = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'system', bodyType: 'text', bodyText: '平台提醒', source: 'system' });
     const skipped = await runtime.autoReply.processInbound({ adminId: admin.id, conversationId: conversation.id, inboundMessageId: system.message.id, senderName: 'Buyer' });
     assert.equal(skipped.run.failureCode, 'UNSUPPORTED_MESSAGE'); assert.equal(skipped.outboundMessage, undefined);
   } finally { await runtime.close(); }
@@ -121,7 +123,7 @@ test('semantic classification and safety cover commerce, refusal, allowlist, and
   assert.equal(engine.evaluate({ signals: { sensitiveClass: 'EQUIVALENT_SECRET', safeBusinessPart: false }, verifiedFacts: [], conversationState: state(), objective: objective(), accountScope: 'account-1' }).actionPlan.primaryAction, 'REFUSE_SENSITIVE');
   const fixture = await boot({ AUTOMATION_BUYER_ALLOWLIST: '["OnlyOtherBuyer"]' });
   try {
-    const inbound = (await fixture.runtime.messages.createMessage({ adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '你好', source: 'system' })).message;
+    const inbound = (await fixture.runtime.messages.createMessage({ ...await buyerMessageIdentity(fixture.runtime.store, fixture.admin.id, fixture.conversation.id), adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '你好', source: 'system' })).message;
     const result = await fixture.runtime.autoReply.processInbound({ adminId: fixture.admin.id, conversationId: fixture.conversation.id, inboundMessageId: inbound.messageId, senderName: 'Buyer' });
     assert.equal(result.run.failureCode, 'TEST_BUYER_NOT_ALLOWLISTED'); assert.equal(result.outboundMessage, undefined);
   } finally { await fixture.runtime.close(); }
@@ -188,10 +190,13 @@ test('semantic send, takeover, outcome, observability, and release cover idempot
   const fixture = await boot();
   try {
     let sends = 0; const sender = new outbox.ReliableExternalAutoReplySender(fixture.runtime.store as any, fixture.runtime.messages as any, async () => { sends += 1; return { externalMessageRef: 'semantic-send.PNM' }; });
-    const input = { adminId: fixture.admin.id, accountId: fixture.account.id, requestId: 'semantic-send-request', traceId: 'semantic-send-trace', runId: 'semantic-send-run', inboundMessageId: 'semantic-inbound', conversation: fixture.conversation, recipientRef: fixture.conversation.buyerRef, text: '已确认。', mode: 'live' as const };
+    const settings = await fixture.runtime.autoReplyAgentSettings.get(fixture.admin.id, fixture.account.id);
+    await fixture.runtime.autoReplyAgentSettings.update({ adminId: fixture.admin.id, accountId: fixture.account.id, expectedVersion: settings.configVersion, patch: { sendMode: 'live' }, requestId: 'semantic-live', traceId: 'semantic-live' });
+    const source = await fixture.runtime.store.createMessage({ ...await buyerMessageIdentity(fixture.runtime.store, fixture.admin.id, fixture.conversation.id), adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请确认', source: 'system' });
+    const input = { adminId: fixture.admin.id, accountId: fixture.account.id, requestId: 'semantic-send-request', traceId: 'semantic-send-trace', runId: 'semantic-send-run', inboundMessageId: source.message.id, conversation: fixture.conversation, recipientRef: fixture.conversation.buyerRef, text: '已确认。', mode: 'live' as const };
     assert.equal((await sender.send(input)).outcome, 'known_success'); assert.equal((await sender.send(input)).outcome, 'known_success'); assert.equal(sends, 1); assert.equal((await sender.recoverRun({ adminId: fixture.admin.id, runId: input.runId })).outboundMessageIds.length, 1);
-    const first = await fixture.runtime.store.createMessage({ adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一条', source: 'system', externalMessageRef: 'takeover-a.PNM' });
-    const second = await fixture.runtime.store.createMessage({ adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第二条', source: 'system', externalMessageRef: 'takeover-b.PNM' });
+    const first = await fixture.runtime.store.createMessage({ ...await buyerMessageIdentity(fixture.runtime.store, fixture.admin.id, fixture.conversation.id), adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一条', source: 'system', externalMessageRef: 'takeover-a.PNM' });
+    const second = await fixture.runtime.store.createMessage({ ...await buyerMessageIdentity(fixture.runtime.store, fixture.admin.id, fixture.conversation.id), adminId: fixture.admin.id, conversationId: fixture.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第二条', source: 'system', externalMessageRef: 'takeover-b.PNM' });
     const results = await Promise.all([fixture.runtime.autoReply.processInbound({ adminId: fixture.admin.id, conversationId: fixture.conversation.id, inboundMessageId: first.message.id, senderName: 'Buyer' }), fixture.runtime.autoReply.processInbound({ adminId: fixture.admin.id, conversationId: fixture.conversation.id, inboundMessageId: second.message.id, senderName: 'Buyer' })]);
     assert.ok(results.every((result) => ['persisted', 'skipped'].includes(result.run.status)));
     const review = new outcome.OutcomeReviewEngine(() => 'review-1'); const op = { policyVersion: 'semantic-outcome-v1', leaseSeconds: 60, maxAttempts: 2, backoffSeconds: [10, 30], reopenWindowSeconds: 120, evidenceWindowSeconds: 60, closeRequiresWindow: true, resolvingEvidencePriority: ['DOMAIN_FACT_SATISFIED'], reopenEvidenceTypes: ['BUYER_DENIED'] };

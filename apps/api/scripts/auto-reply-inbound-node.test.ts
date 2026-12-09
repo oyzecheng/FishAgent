@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import { MessageService } from '../src/messages.js';
 import { MemoryStore } from '../src/store-memory.js';
 import { parsePushPayloadDetailed } from '../src/xianyu-im.js';
@@ -188,6 +189,8 @@ test('buyer manually typing the exact status text stays text and can enter auto 
   const store = new MemoryStore();
   const admin = await store.createAdmin({ email: 'manual-status@example.com', passwordHash: 'hash', displayName: 'Manual Status' });
   const account = await store.createAccount({ adminId: admin.id, platform: 'xianyu', sellerRef: 'seller-manual-status' });
+  const seeded = await store.createConversation({ adminId: admin.id, accountId: account.id, buyerRef: 'buyer-manual-status', externalConversationRef: 'conv-manual-status' });
+  await buyerMessageIdentity(store, admin.id, seeded.id);
   const messages = new MessageService(store, async () => 'audit-manual-status');
   const autoReplyCalls: string[] = [];
   const autoReply = { processInbound: async () => { autoReplyCalls.push('called'); return undefined; } };
@@ -197,6 +200,7 @@ test('buyer manually typing the exact status text stays text and can enter auto 
     accountId: account.id,
     externalConversationRef: 'conv-manual-status',
     externalMessageRef: 'manual-status-1.PNM',
+    itemRef: 'fixture-owned-item',
     senderRef: 'buyer-manual-status',
     direction: 'inbound',
     bodyType: 'text',
@@ -271,10 +275,12 @@ test('generic platform reminder is isolated while a normal buyer message enters 
   assert.equal(storedSystem.items[0]?.bodyType, 'system');
   assert.equal(storedSystem.items[0]?.senderRole, 'system');
 
+  await buyerMessageIdentity(store, admin.id, conversation.id);
   const buyerResult = await service.handleExternalEvent(admin.id, {
     accountId: account.id,
     externalConversationRef: 'generic-system-conversation',
     externalMessageRef: 'generic-buyer-message.PNM',
+    itemRef: 'fixture-owned-item',
     senderRef: 'generic-system-buyer',
     direction: 'inbound',
     bodyType: 'text',
@@ -351,11 +357,12 @@ test('recent history recovery enqueues a buyer message missed by live push', asy
   const conversation = await store.createConversation({ adminId: admin.id, accountId: account.id, buyerRef: 'buyer-recovery', buyerDisplayName: 'Recovery Buyer', externalConversationRef: 'conv-recovery' });
   await store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '上一条', externalMessageRef: 'recovery-old.PNM', source: 'system', createdAt: '2026-09-24T03:00:00.000Z' });
 
+  await buyerMessageIdentity(store, admin.id, conversation.id);
   const encoded = Buffer.from(JSON.stringify({ contentType: 1, text: { text: '漏掉的这一条' } }), 'utf8').toString('base64');
   const fakeClient = {
     listMessages: async () => ({
       hasMore: false,
-      userMessageModels: [{ message: { messageId: 'recovery-missed.PNM', senderUserId: 'buyer-recovery', createAt: Date.parse('2026-09-24T03:00:05.000Z'), content: { custom: { data: encoded } } } }],
+      userMessageModels: [{ message: { messageId: 'recovery-missed.PNM', senderUserId: 'buyer-recovery', createAt: Date.now(), extension: { itemId: 'fixture-owned-item' }, content: { custom: { data: encoded } } } }],
     }),
   };
   const messages = new MessageService(store, async () => 'audit-recovery');

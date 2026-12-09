@@ -457,6 +457,18 @@ export class MemoryStore implements Store {
     const items = filtered.slice(start, start + pageSize).map((product) => this.productSummary(product));
     return { items, page, pageSize, total: filtered.length, totalPages: Math.max(1, Math.ceil(filtered.length / pageSize)) };
   }
+  private readonly xianyuItemOwners = new Map<string, string>();
+
+  async getXianyuItemOwner(adminId: string, accountId: string, itemRef: string): Promise<string | undefined> {
+    if (!(await this.hasAccountScope(adminId, accountId))) return undefined;
+    return this.xianyuItemOwners.get(accountId + ':' + itemRef);
+  }
+
+  async saveXianyuItemOwner(input: { adminId: string; accountId: string; itemRef: string; sellerRef: string }): Promise<void> {
+    if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    this.xianyuItemOwners.set(input.accountId + ':' + input.itemRef, input.sellerRef);
+  }
+
   async getAutoReplyProduct(adminId: string, query: AutoReplyProductLookup): Promise<AutoReplyProductContext | undefined> {
     const scopedAccountIds = new Set((await this.listScopes(adminId)).map((scope) => scope.accountId));
     if (!scopedAccountIds.has(query.accountId)) return undefined;
@@ -1318,7 +1330,7 @@ export class MemoryStore implements Store {
     return message ? { ...message, riskFlags: [...message.riskFlags] } : undefined;
   }
 
-  async reconcileExternalMessage(input: { adminId: string; conversationId: string; externalMessageRef: string; senderRole: MessageRecord['senderRole']; bodyType: MessageRecord['bodyType']; source?: MessageRecord['source']; riskFlags?: string[]; traceId?: string }): Promise<{ message: MessageRecord; event?: ConversationEventRecord } | undefined> {
+  async reconcileExternalMessage(input: { adminId: string; conversationId: string; externalMessageRef: string; senderRole: MessageRecord['senderRole']; senderRef?: string; productRef?: string; bodyType: MessageRecord['bodyType']; source?: MessageRecord['source']; riskFlags?: string[]; traceId?: string }): Promise<{ message: MessageRecord; event?: ConversationEventRecord } | undefined> {
     const conversation = await this.getConversation(input.adminId, input.conversationId);
     if (!conversation) return undefined;
     const aliasMessageId = this.inboundMessageAliases.get(`${conversation.accountId}:${input.conversationId}:${input.externalMessageRef}`);
@@ -1328,6 +1340,9 @@ export class MemoryStore implements Store {
     const systemUpgrade = message.direction === 'inbound' && input.senderRole === 'system' && input.bodyType === 'system';
     const mergedRiskFlags = [...new Set([...message.riskFlags, ...(input.riskFlags ?? [])])];
     const changed = (systemUpgrade && (message.senderRole !== 'system' || message.bodyType !== 'system' || (input.source && message.source !== input.source)))
+      || (message.direction === 'inbound' && message.senderRole !== 'system' && message.senderRole !== input.senderRole)
+      || (input.senderRef !== undefined && input.senderRef !== message.senderRef)
+      || (input.productRef !== undefined && input.productRef !== message.productRef)
       || mergedRiskFlags.length !== message.riskFlags.length;
     if (!changed) return { message: { ...message, riskFlags: [...message.riskFlags] } };
 
@@ -1336,6 +1351,9 @@ export class MemoryStore implements Store {
       message.bodyType = 'system';
       if (input.source) message.source = input.source;
     }
+    if (message.direction === 'inbound' && message.senderRole !== 'system') message.senderRole = input.senderRole;
+    if (input.senderRef !== undefined) message.senderRef = input.senderRef;
+    if (input.productRef !== undefined) message.productRef = input.productRef;
     message.riskFlags = mergedRiskFlags;
     conversation.version += 1;
     const occurredAt = new Date().toISOString();
@@ -1365,7 +1383,7 @@ export class MemoryStore implements Store {
     return { ...conversation };
   }
 
-  async createMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef?: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId?: string }): Promise<{ message: MessageRecord; event: ConversationEventRecord }> {
+  async createMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; senderRef?: string; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef?: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId?: string }): Promise<{ message: MessageRecord; event: ConversationEventRecord }> {
     const conversation = this.conversations.get(input.conversationId);
     if (!conversation || !(await this.hasAccountScope(input.adminId, conversation.accountId))) throw new Error('CONVERSATION_NOT_FOUND');
     if (input.externalMessageRef) {
@@ -1377,7 +1395,7 @@ export class MemoryStore implements Store {
       }
     }
     const now = input.createdAt ?? new Date().toISOString();
-    const message: MessageRecord = { id: createId(), conversationId: conversation.id, accountId: conversation.accountId, direction: input.direction, senderRole: input.senderRole, bodyType: input.bodyType, bodyText: input.bodyText, bodyRef: input.bodyRef, redactionState: 'visible', status: 'created', readStatus: 0, externalMessageRef: input.externalMessageRef, source: input.source, orderRef: input.orderRef, productRef: input.productRef, riskFlags: [...(input.riskFlags ?? [])], handlingMode: conversation.handlingMode, createdAt: now };
+    const message: MessageRecord = { id: createId(), conversationId: conversation.id, accountId: conversation.accountId, direction: input.direction, senderRole: input.senderRole, senderRef: input.senderRef, bodyType: input.bodyType, bodyText: input.bodyText, bodyRef: input.bodyRef, redactionState: 'visible', status: 'created', readStatus: 0, externalMessageRef: input.externalMessageRef, source: input.source, orderRef: input.orderRef, productRef: input.productRef, riskFlags: [...(input.riskFlags ?? [])], handlingMode: conversation.handlingMode, createdAt: now };
     this.messages.set(message.id, message);
     for (const alias of input.externalMessageRefAliases ?? []) {
       if (alias && alias !== input.externalMessageRef) this.inboundMessageAliases.set(`${conversation.accountId}:${conversation.id}:${alias}`, message.id);
@@ -1960,6 +1978,7 @@ export class MemoryStore implements Store {
     if (current && current.configVersion !== input.expectedVersion) throw new Error('AUTO_REPLY_AGENT_CONFIG_VERSION_CONFLICT');
     const row: AutoReplyAgentConfigRecord = {
       ...input.config,
+      lastDisabledAt: !input.config.enabled || input.config.sendMode !== 'live' ? now : current?.lastDisabledAt,
       accountId: input.accountId,
       updatedByAdminId: input.adminId,
       configVersion: current ? current.configVersion + 1 : 1,

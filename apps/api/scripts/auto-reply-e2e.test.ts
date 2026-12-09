@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { InboundInboxWorker } from '../src/inbound-inbox-worker.js';
@@ -34,11 +35,12 @@ test('verified transaction status notices are persisted as system messages and n
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'system-message-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'system-message-buyer', buyerDisplayName: '系统消息买家', externalConversationRef: 'system-message-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     await runtime.store.createOrder({ adminId, order: { orderNo: 'SYSTEM-MESSAGE-ORDER-1', accountId: account.id, buyerId: conversation.buyerRef, buyerName: conversation.buyerDisplayName ?? '系统消息买家', conversationId: conversation.id, itemId: 'system-message-item', itemTitle: '系统消息商品', amountMinor: 1_000, paymentStatus: 'unpaid', orderStatus: 'open', deliveryStatus: 'pending', afterSalesStatus: 'none', deliveryType: 'manual' } });
 
     const result = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: conversation.externalConversationRef!,
+      itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!,
       externalMessageRef: 'system-message-1.PNM',
       senderRef: conversation.buyerRef,
       senderName: conversation.buyerDisplayName,
@@ -74,11 +76,13 @@ test('manual status text remains an auto-reply message while an unverified platf
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'status-boundary-seller' });
     const manual = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'manual-status-buyer', buyerDisplayName: '手动同文案买家', externalConversationRef: 'manual-status-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, manual.id);
     const candidate = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'candidate-status-buyer', buyerDisplayName: '未核验买家', externalConversationRef: 'candidate-status-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, candidate.id);
 
     const manualResult = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: manual.externalConversationRef!,
+      itemRef: manual.itemRef ?? 'fixture-owned-item', externalConversationRef: manual.externalConversationRef!,
       externalMessageRef: 'manual-status-message-1.PNM',
       senderRef: manual.buyerRef,
       senderName: manual.buyerDisplayName,
@@ -92,7 +96,7 @@ test('manual status text remains an auto-reply message while an unverified platf
 
     const candidateResult = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: candidate.externalConversationRef!,
+      itemRef: candidate.itemRef ?? 'fixture-owned-item', externalConversationRef: candidate.externalConversationRef!,
       externalMessageRef: 'candidate-status-message-1.PNM',
       senderRef: candidate.buyerRef,
       senderName: candidate.buyerDisplayName,
@@ -128,12 +132,14 @@ test('delayed auto reply is cancelled by a human reply and never persists AI tex
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'delay-cancel-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'delay-cancel-buyer', buyerDisplayName: '延迟买家', externalConversationRef: 'delay-cancel-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const current = await runtime.autoReplyAgentSettings.get(adminId, account.id);
     await runtime.autoReplyAgentSettings.update({ adminId, accountId: account.id, expectedVersion: current.configVersion, patch: { sendDelaySeconds: 1, debounceMs: 0 }, requestId: 'delay-cancel-settings', traceId: 'delay-cancel-settings' });
+    await new Promise((resolve) => setTimeout(resolve, 2));
 
     const pending = runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: conversation.externalConversationRef!,
+      itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!,
       externalMessageRef: 'delay-cancel-inbound.PNM',
       senderRef: conversation.buyerRef,
       senderName: conversation.buyerDisplayName,
@@ -170,12 +176,14 @@ test('delayed auto reply sends and persists when no human reply arrives', async 
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'delay-send-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'delay-send-buyer', buyerDisplayName: '延迟发送买家', externalConversationRef: 'delay-send-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const current = await runtime.autoReplyAgentSettings.get(adminId, account.id);
     await runtime.autoReplyAgentSettings.update({ adminId, accountId: account.id, expectedVersion: current.configVersion, patch: { sendDelaySeconds: 1, debounceMs: 0 }, requestId: 'delay-send-settings', traceId: 'delay-send-settings' });
+    await new Promise((resolve) => setTimeout(resolve, 2));
 
     const result = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: conversation.externalConversationRef!,
+      itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!,
       externalMessageRef: 'delay-send-inbound.PNM',
       senderRef: conversation.buyerRef,
       senderName: conversation.buyerDisplayName,
@@ -208,30 +216,31 @@ test('buyer acknowledgement after the latest AI reply is skipped without generat
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'ack-gate-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'ack-gate-buyer', buyerDisplayName: 'Ack Buyer', externalConversationRef: 'ack-gate-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
 
     const first = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: conversation.externalConversationRef!,
+      itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!,
       externalMessageRef: 'ack-gate-question.PNM',
       senderRef: conversation.buyerRef,
       senderName: conversation.buyerDisplayName,
       direction: 'inbound',
       bodyType: 'text',
       bodyText: '什么时候发货？',
-      occurredAt: '2026-10-05T01:00:00.000Z',
+      occurredAt: new Date().toISOString(),
     });
     assert.equal(first.autoReply?.run.status, 'persisted');
 
     const acknowledgement = await runtime.xianyuIm.handleExternalEvent(adminId, {
       accountId: account.id,
-      externalConversationRef: conversation.externalConversationRef!,
+      itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!,
       externalMessageRef: 'ack-gate-ok.PNM',
       senderRef: conversation.buyerRef,
       senderName: conversation.buyerDisplayName,
       direction: 'inbound',
       bodyType: 'text',
       bodyText: 'OK',
-      occurredAt: '2026-10-05T01:00:01.000Z',
+      occurredAt: new Date().toISOString(),
     });
 
     assert.equal(acknowledgement.autoReply?.run.status, 'skipped');
@@ -258,16 +267,17 @@ test('acknowledgement is not suppressed when a newer buyer message follows the a
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'ack-gate-follow-up-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'ack-gate-follow-up-buyer', buyerDisplayName: 'Ack Follow Up Buyer', externalConversationRef: 'ack-gate-follow-up-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
 
     const first = await runtime.xianyuIm.handleExternalEvent(adminId, {
-      accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'ack-follow-up-question.PNM',
-      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'What is the delivery time?', occurredAt: '2026-10-05T01:00:00.000Z',
+      accountId: account.id, itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'ack-follow-up-question.PNM',
+      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'What is the delivery time?', occurredAt: new Date().toISOString(),
     });
     assert.equal(first.autoReply?.run.status, 'persisted');
 
     const followUp = await runtime.xianyuIm.handleExternalEvent(adminId, {
-      accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'ack-follow-up-new-question.PNM',
-      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'OK, and can I change the address?', occurredAt: '2026-10-05T01:00:01.000Z',
+      accountId: account.id, itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'ack-follow-up-new-question.PNM',
+      senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName, direction: 'inbound', bodyType: 'text', bodyText: 'OK, and can I change the address?', occurredAt: new Date().toISOString(),
     });
 
     assert.notEqual(followUp.autoReply?.run.failureCode, 'AUTO_REPLY_ACKNOWLEDGEMENT_AFTER_AGENT_REPLY');
@@ -291,14 +301,16 @@ test('deferred inbox aggregates messages received during the takeover wait', asy
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'deferred-aggregate-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'deferred-aggregate-buyer', buyerDisplayName: '延迟聚合买家', externalConversationRef: 'deferred-aggregate-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const current = await runtime.autoReplyAgentSettings.get(adminId, account.id);
     await runtime.autoReplyAgentSettings.update({ adminId, accountId: account.id, expectedVersion: current.configVersion, patch: { sendDelaySeconds: 1, debounceMs: 0 }, requestId: 'deferred-aggregate-settings', traceId: 'deferred-aggregate-settings' });
+    await new Promise((resolve) => setTimeout(resolve, 2));
     await runtime.xianyuIm.handleExternalEvent(adminId, {
-      accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'deferred-aggregate-1.PNM', senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName,
+      accountId: account.id, itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'deferred-aggregate-1.PNM', senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName,
       direction: 'inbound', bodyType: 'text', bodyText: '第一个问题', occurredAt: new Date().toISOString(),
     }, { deferAutoReply: true });
     await runtime.xianyuIm.handleExternalEvent(adminId, {
-      accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'deferred-aggregate-2.PNM', senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName,
+      accountId: account.id, itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!, externalMessageRef: 'deferred-aggregate-2.PNM', senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName,
       direction: 'inbound', bodyType: 'text', bodyText: '窗口内第二个问题', occurredAt: new Date().toISOString(),
     }, { deferAutoReply: true });
 
@@ -328,10 +340,12 @@ test('deferred inbox cancels queued auto replies after human takeover', async ()
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'deferred-human-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'deferred-human-buyer', buyerDisplayName: '延迟人工买家', externalConversationRef: 'deferred-human-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const current = await runtime.autoReplyAgentSettings.get(adminId, account.id);
     await runtime.autoReplyAgentSettings.update({ adminId, accountId: account.id, expectedVersion: current.configVersion, patch: { sendDelaySeconds: 1, debounceMs: 0 }, requestId: 'deferred-human-settings', traceId: 'deferred-human-settings' });
+    await new Promise((resolve) => setTimeout(resolve, 2));
     const event = (externalMessageRef: string, bodyText: string) => ({
-      accountId: account.id, externalConversationRef: conversation.externalConversationRef!, externalMessageRef, senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName,
+      accountId: account.id, itemRef: conversation.itemRef ?? 'fixture-owned-item', externalConversationRef: conversation.externalConversationRef!, externalMessageRef, senderRef: conversation.buyerRef, senderName: conversation.buyerDisplayName,
       direction: 'inbound' as const, bodyType: 'text' as const, bodyText, occurredAt: new Date().toISOString(),
     });
     await runtime.xianyuIm.handleExternalEvent(adminId, event('deferred-human-1.PNM', '第一个问题'), { deferAutoReply: true });
@@ -375,6 +389,7 @@ test('production listener callback defers to the inbox worker and publishes both
     const adminId = boot.admin.id;
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'listener-worker-seller' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'buyer-1', buyerDisplayName: 'Buyer', externalConversationRef: 'listener-worker-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const unsubscribe = runtime.messages.realtime.subscribe(conversation.id, (event) => {
       const message = event.payload.message as { direction?: string; source?: string } | undefined;
       events.push({ type: event.type, direction: message?.direction, source: message?.source });
@@ -384,6 +399,7 @@ test('production listener callback defers to the inbox worker and publishes both
       accountId: account.id,
       externalConversationRef: conversation.externalConversationRef!,
       externalMessageRef: 'listener-worker-inbound.PNM',
+      itemRef: 'fixture-owned-item',
       senderRef: conversation.buyerRef,
       senderName: conversation.buyerDisplayName,
       direction: 'inbound',
@@ -436,7 +452,9 @@ test('xianyu listener drives product and general auto-reply chains without real 
     await runtime.store.upsertCredential({ adminId, accountId: account.id, platform: 'xianyu', cookieHeader: 'unb=seller-1', accessToken: 'access-token', deviceId: 'device-1' });
     const product = await runtime.store.createProduct({ adminId, accountId: account.id, externalProductRef: 'item-1', title: '资料包', description: '数字资料', priceMinor: 1_999, status: 'draft' });
     const productConversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'buyer-1', buyerDisplayName: '一只橘喵喵亮晶晶', itemRef: 'item-1', itemTitle: '资料包', externalConversationRef: 'conv-product' });
+    await buyerMessageIdentity(runtime.store, adminId, productConversation.id);
     const blockedConversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'buyer-3', buyerDisplayName: '其他买家', externalConversationRef: 'conv-blocked' });
+    await buyerMessageIdentity(runtime.store, adminId, blockedConversation.id);
     const order = await runtime.store.createOrder({ adminId, order: { orderNo: 'ORDER-AUTO-1', accountId: account.id, buyerId: 'buyer-1', buyerName: '一只橘喵喵亮晶晶', conversationId: productConversation.id, itemId: 'item-1', itemTitle: '资料包', amountMinor: 1_999, paymentStatus: 'paid', orderStatus: 'open', deliveryStatus: 'pending', afterSalesStatus: 'none', deliveryType: 'manual' } });
     await runtime.store.createOrder({ adminId, order: { orderNo: 'ORDER-AUTO-OTHER-PAID', accountId: account.id, buyerId: 'buyer-other', itemId: 'item-1', itemTitle: '资料包', amountMinor: 1_999, paymentStatus: 'paid', orderStatus: 'open', deliveryStatus: 'pending', afterSalesStatus: 'none', deliveryType: 'manual' } });
 
@@ -458,7 +476,7 @@ test('xianyu listener drives product and general auto-reply chains without real 
     await connectPromise;
     assert.equal(client.connected, true);
 
-    socket.emit('message', pushFrame('push-product-1', 'conv-product', 'inbound-product-1.PNM', 'buyer-1', '请问多少钱？', '一只橘喵喵亮晶晶'));
+    socket.emit('message', pushFrame('push-product-1', 'conv-product', 'inbound-product-1.PNM', 'buyer-1', '请问多少钱？', '一只橘喵喵亮晶晶', 'item-1'));
     await waitFor(() => completed.length >= 1);
     const productResult = completed[0]!;
     assert.equal(productResult.created, true);
@@ -497,7 +515,7 @@ test('xianyu listener drives product and general auto-reply chains without real 
     assert.equal(completed[2]?.autoReply?.run.failureCode, 'TEST_BUYER_NOT_ALLOWLISTED');
     assert.equal((await runtime.messages.listMessages(adminId, blockedConversation.id, { limit: 20 })).items.filter((message) => message.direction === 'outbound').length, 0);
 
-    socket.emit('message', pushFrame('push-product-duplicate', 'conv-product', 'inbound-product-1.PNM', 'buyer-1', '请问多少钱？', '一只橘喵喵亮晶晶'));
+    socket.emit('message', pushFrame('push-product-duplicate', 'conv-product', 'inbound-product-1.PNM', 'buyer-1', '请问多少钱？', '一只橘喵喵亮晶晶', 'item-1'));
     await waitFor(() => completed.length >= 4);
     assert.equal(completed[3]?.created, false);
     assert.equal((await runtime.messages.listMessages(adminId, productConversation.id, { limit: 20 })).items.filter((message) => message.direction === 'outbound').length, 1);
@@ -543,13 +561,14 @@ test('real push handles a GitHub skill question through the Responses search pat
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'buyer-agent-e2e-seller', displayName: '测试店铺' });
     const product = await runtime.store.createProduct({ adminId, accountId: account.id, externalProductRef: 'buyer-agent-item-1', title: '数字资料包', description: '数字资料内容', priceMinor: 1_999, status: 'published' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'buyer-agent-buyer-1', buyerDisplayName: '买家', itemRef: product.externalProductRef, itemTitle: product.title, externalConversationRef: 'buyer-agent-conversation-1' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const socket = new FakeSocket();
     const results: any[] = [];
     client = new XianyuImClient({ accountId: account.id, credential: { cookieHeader: 'unb=buyer-agent-e2e-seller', accessToken: 'access-token', deviceId: 'device-1' }, heartbeatIntervalMs: 60_000, webSocketFactory: () => socket, onEvent: async (event) => { results.push(await runtime.xianyuIm.handleExternalEvent(adminId, event)); } });
     const connectPromise = client.connect();
     queueMicrotask(() => socket.emit('open'));
     await connectPromise;
-    socket.emit('message', pushFrame('buyer-agent-push-1', 'buyer-agent-conversation-1', 'buyer-agent-message-1.PNM', 'buyer-agent-buyer-1', 'github上有没有这个skill', '买家'));
+    socket.emit('message', pushFrame('buyer-agent-push-1', 'buyer-agent-conversation-1', 'buyer-agent-message-1.PNM', 'buyer-agent-buyer-1', 'github上有没有这个skill', '买家', product.externalProductRef!));
     await waitFor(() => results.length >= 1);
     const result = results[0]!;
     assert.equal(result.created, true);
@@ -600,6 +619,7 @@ test('persisted Agent settings apply to the next buyer push without restart', as
     const account = await runtime.store.createAccount({ adminId, platform: 'xianyu', sellerRef: 'settings-agent-seller', displayName: '设置测试店铺' });
     const product = await runtime.store.createProduct({ adminId, accountId: account.id, externalProductRef: 'settings-agent-item', title: '设置测试商品', description: '设置测试商品描述', priceMinor: 3_000, status: 'published' });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'settings-agent-buyer', buyerDisplayName: '设置买家', itemRef: product.externalProductRef, itemTitle: product.title, externalConversationRef: 'settings-agent-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     const socket = new FakeSocket();
     const results: any[] = [];
     client = new XianyuImClient({ accountId: account.id, credential: { cookieHeader: 'unb=settings-agent-seller', accessToken: 'settings-access', deviceId: 'settings-device' }, heartbeatIntervalMs: 60_000, webSocketFactory: () => socket, onEvent: async (event) => { results.push(await runtime.xianyuIm.handleExternalEvent(adminId, event)); } });
@@ -607,7 +627,7 @@ test('persisted Agent settings apply to the next buyer push without restart', as
     queueMicrotask(() => socket.emit('open'));
     await connectPromise;
 
-    socket.emit('message', pushFrame('settings-push-1', 'settings-agent-conversation', 'settings-message-1.PNM', 'settings-agent-buyer', '你好', '设置买家'));
+    socket.emit('message', pushFrame('settings-push-1', 'settings-agent-conversation', 'settings-message-1.PNM', 'settings-agent-buyer', '你好', '设置买家', product.externalProductRef!));
     await waitFor(() => results.length >= 1);
     assert.equal(results[0]?.autoReply?.run.status, 'persisted');
     assert.match((modelRequests[0]?.input as Array<{ role: string; content: string }>)[0]?.content ?? '', /^初始系统提示/);
@@ -622,8 +642,9 @@ test('persisted Agent settings apply to the next buyer push without restart', as
       traceId: 'settings-agent-update',
     });
     assert.equal(updated.systemPrompt, '设置页更新后的系统提示');
+    await new Promise((resolve) => setTimeout(resolve, 2));
 
-    socket.emit('message', pushFrame('settings-push-2', 'settings-agent-conversation', 'settings-message-2.PNM', 'settings-agent-buyer', '请继续介绍', '设置买家'));
+    socket.emit('message', pushFrame('settings-push-2', 'settings-agent-conversation', 'settings-message-2.PNM', 'settings-agent-buyer', '请继续介绍', '设置买家', product.externalProductRef!));
     await waitFor(() => results.length >= 2);
     assert.equal(results[1]?.autoReply?.run.status, 'persisted');
     const updatedSystemPrompt = (modelRequests[1]?.input as Array<{ role: string; content: string }>)[0]?.content ?? '';
@@ -644,7 +665,7 @@ test('persisted Agent settings apply to the next buyer push without restart', as
   }
 });
 
-function pushFrame(mid: string, conversationRef: string, messageRef: string, senderRef: string, text: string, senderName: string): string {
+function pushFrame(mid: string, conversationRef: string, messageRef: string, senderRef: string, text: string, senderName: string, itemRef = 'fixture-owned-item'): string {
   const content = Buffer.from(JSON.stringify({ contentType: 1, text: { text } }), 'utf8').toString('base64');
   const payload = {
     '1': {
@@ -652,7 +673,7 @@ function pushFrame(mid: string, conversationRef: string, messageRef: string, sen
       '3': messageRef,
       '5': Date.now(),
       '6': { '3': { '5': content } },
-      '10': { senderUserId: senderRef, senderNick: senderName, extJson: JSON.stringify({ messageId: messageRef }) },
+      '10': { itemId: itemRef, senderUserId: senderRef, senderNick: senderName, extJson: JSON.stringify({ messageId: messageRef }) },
     },
   };
   const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');

@@ -48,6 +48,9 @@ export class XianyuItemDetailService {
       throw new ServiceError(502, response.errorCode ?? 'XIANYU_ITEM_DETAIL_FAILED', response.message ?? 'xianyu item detail request failed');
     }
     const summary = response.summary;
+    if (summary.itemId === itemId && summary.seller?.sellerId) {
+      await this.store.saveXianyuItemOwner({ adminId: input.adminId, accountId: product.accountId, itemRef: itemId, sellerRef: summary.seller.sellerId });
+    }
     const imageUrls = uniqueStrings(summary.imageUrls ?? []);
     const assetResult = await this.persistImages(product.id, itemId, imageUrls);
     const syncedAt = new Date().toISOString();

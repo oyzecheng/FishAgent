@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
@@ -97,6 +98,7 @@ test('HTTP refresh rotates cookies and persists token while real WS messages and
       ]) });
     const conversation = await runtime.store.createConversation({ adminId, accountId: account.id, buyerRef: 'buyer-1',
       buyerDisplayName: 'Fixture Buyer', externalConversationRef: 'refresh-conversation' });
+    await buyerMessageIdentity(runtime.store, adminId, conversation.id);
     globalThis.fetch = (input, init) => {
       const url = new URL(String(input));
       assert.equal(url.origin, 'https://h5api.m.goofish.com', 'fixture must never contact a live external service');
@@ -117,7 +119,7 @@ test('HTTP refresh rotates cookies and persists token while real WS messages and
     const push = async (index: number) => {
       const message = { '1': { '2': 'refresh-conversation@goofish', '3': `refresh-${index}.PNM`, '5': Date.now(),
         '6': { '3': { '5': Buffer.from(JSON.stringify({ contentType: 1, text: { text: `请问怎么使用 ${index}` } })).toString('base64') } },
-        '10': { senderUserId: 'buyer-1', senderNick: 'Fixture Buyer' } } };
+        '10': { itemId: 'fixture-owned-item', senderUserId: 'buyer-1', senderNick: 'Fixture Buyer' } } };
       live!.send(JSON.stringify({ lwp: '/s/sync', headers: { mid: `push-${index}` }, body: { syncPushPackage: { data: [
         { data: Buffer.from(JSON.stringify(message)).toString('base64') },
       ] } } }));

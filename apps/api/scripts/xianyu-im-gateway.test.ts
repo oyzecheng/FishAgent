@@ -358,7 +358,7 @@ test('AI pre-send fence is rerun after authentication reconnect before another s
   });
   try {
     await client.connect();
-    await assert.rejects(() => client.sendText('conv', '1400', 'AI', 'fenced', () => { if (refreshed) throw new Error('XIANYU_SYSTEM_USER_IGNORED'); }), /XIANYU_SYSTEM_USER_IGNORED/);
+    await assert.rejects(() => client.sendText('conv', '1400', 'AI', 'fenced', async () => { await Promise.resolve(); if (refreshed) throw new Error('XIANYU_SYSTEM_USER_IGNORED'); }), /XIANYU_SYSTEM_USER_IGNORED/);
     assert.equal(sockets[0]?.sendAttempts, 1);
     assert.equal(sockets[1]?.sendAttempts, 0);
     assert.equal(client.connected, true);
@@ -539,6 +539,16 @@ function operationPayload(content: { contentType: number; messageId: string; tex
     },
   }), 'utf8').toString('base64');
 }
+
+test('session and envelope update times cannot replace a missing message timestamp', () => {
+  const payload = JSON.parse(Buffer.from(operationPayload({ contentType: 1, messageId: 'old-message.PNM', text: { text: 'historical' } }), 'base64').toString('utf8'));
+  delete payload.operation.content.createAt;
+  payload.operation.sessionInfo.modifyTime = Date.now();
+  payload.createTime = Date.now();
+  const parsed = parsePushPayloadDetailed(Buffer.from(JSON.stringify(payload)).toString('base64'), 'account-1', 'seller-1');
+  assert.equal(parsed.event?.timestampQuality, 'received');
+  assert.deepEqual(parsed.event?.riskFlags, ['source_timestamp_invalid']);
+});
 
 class AuthRefreshSocket extends FakeSocket {
   registrationToken = '';
