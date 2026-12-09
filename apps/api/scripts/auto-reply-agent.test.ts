@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import { composeAutoReplyAgentSystemPrompt, DEFAULT_AUTO_REPLY_AGENT_SYSTEM_PROMPT, resolveAutoReplyAgentConfig } from '../src/auto-reply-agent-config.js';
 import { DEFAULT_AUTO_REPLY_AGENT_CONFIG } from '../src/auto-reply-agent-settings.js';
 import { AUTO_REPLY_AGENT_TOOLS, AUTO_REPLY_WEB_SEARCH_TOOL, ToolCallingAutoReplyAgent, type AutoReplyAgentTrace } from '../src/auto-reply-agent.js';
@@ -872,8 +873,8 @@ test('auto-reply service keeps consecutive messages active and splits long repli
   });
   await runtime.listen();
   try {
-    const first = await runtime.store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '你好', externalMessageRef: 'agent-debounce-1.PNM', source: 'system', traceId: 'agent-debounce-1' });
-    const second = await runtime.store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '还有吗', externalMessageRef: 'agent-debounce-2.PNM', source: 'system', traceId: 'agent-debounce-2' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '你好', externalMessageRef: 'agent-debounce-1.PNM', source: 'system', traceId: 'agent-debounce-1' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '还有吗', externalMessageRef: 'agent-debounce-2.PNM', source: 'system', traceId: 'agent-debounce-2' });
     const firstResult = await autoReply.processInbound({ adminId: admin.id, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     const secondResult = await autoReply.processInbound({ adminId: admin.id, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     assert.equal(firstResult.run.status, 'persisted');
@@ -886,7 +887,7 @@ test('auto-reply service keeps consecutive messages active and splits long repli
       generator: { generate: async () => ({ text: semanticSegments.join(''), segments: semanticSegments }) },
       sender: longSender,
     });
-    const third = await runtime.store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请详细介绍', externalMessageRef: 'agent-debounce-3.PNM', source: 'system', traceId: 'agent-debounce-3' });
+    const third = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请详细介绍', externalMessageRef: 'agent-debounce-3.PNM', source: 'system', traceId: 'agent-debounce-3' });
     const thirdResult = await longReply.processInbound({ adminId: admin.id, conversationId: conversation.id, inboundMessageId: third.message.id, senderName: '买家' });
     assert.equal(thirdResult.run.status, 'persisted');
     const messages = await runtime.messages.listMessages(admin.id, conversation.id, { limit: 20 });
@@ -906,7 +907,7 @@ test('auto-reply service keeps consecutive messages active and splits long repli
       },
       sender: retrySender,
     });
-    const fourth = await runtime.store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请再说明一下', externalMessageRef: 'agent-debounce-4.PNM', source: 'system', traceId: 'agent-debounce-4' });
+    const fourth = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请再说明一下', externalMessageRef: 'agent-debounce-4.PNM', source: 'system', traceId: 'agent-debounce-4' });
     const fourthResult = await retryReply.processInbound({ adminId: admin.id, conversationId: conversation.id, inboundMessageId: fourth.message.id, senderName: '买家' });
     assert.equal(fourthResult.run.status, 'persisted');
     assert.equal(retryCalls, 1);
@@ -921,7 +922,7 @@ test('auto-reply generation and segmentation share one absolute deadline', async
   const admin = await runtime.store.createAdmin({ email: 'agent-deadline@example.com', passwordHash: 'hash', displayName: 'Agent Deadline' });
   const account = await runtime.store.createAccount({ adminId: admin.id, platform: 'xianyu', sellerRef: 'agent-deadline-seller' });
   const conversation = await runtime.store.createConversation({ adminId: admin.id, accountId: account.id, buyerRef: 'deadline-buyer', buyerDisplayName: '预算买家', externalConversationRef: 'agent-deadline-conversation' });
-  const inbound = await runtime.store.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请详细介绍', externalMessageRef: 'agent-deadline-1.PNM', source: 'human' });
+  const inbound = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请详细介绍', externalMessageRef: 'agent-deadline-1.PNM', source: 'human' });
   const reply = 'a'.repeat(121);
   const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   const sender = new NoopAutoReplySender();

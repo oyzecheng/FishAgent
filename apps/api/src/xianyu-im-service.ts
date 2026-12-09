@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { AutoReplyAdmission, AUTO_REPLY_SERVICE_STARTED_AT, xianyuMessageSenderRole } from './auto-reply-admission.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
 import type { AccountRecord, AccountVerificationRisk, ConversationRecord, CredentialRecord, InboundInboxRecord, Store } from './domain.js';
 import { ServiceError } from './services.js';
@@ -75,6 +76,7 @@ export class XianyuImService {
     private readonly notifyVerificationRequired?: (adminId: string, accountId: string, source: string) => Promise<void>,
     private readonly ownerClient?: XianyuImOwnerClient,
     private readonly imClientFactory: (options: XianyuImClientOptions) => XianyuImClient = options => new XianyuImClient(options),
+    private readonly admission: AutoReplyAdmission = new AutoReplyAdmission(store),
   ) {
     this.inboundInboxWorker = new InboundInboxWorker(store, this, {
       workerId: `listener-fallback:${process.pid}:${randomUUID()}`,
@@ -82,6 +84,11 @@ export class XianyuImService {
       leaseMs: 120_000,
       maxAttempts: 5,
     });
+  }
+
+  async getAutoReplyStartedAt(adminId: string, accountId: string): Promise<number> {
+    if (this.ownerClient) return this.ownerClient.call('getAutoReplyStartedAt', [adminId, accountId]);
+    return AUTO_REPLY_SERVICE_STARTED_AT;
   }
 
   async listConversations(adminId: string, accountId: string, startCursor?: number, limit = 50): Promise<ExternalPage> {
@@ -134,7 +141,9 @@ export class XianyuImService {
         adminId,
         conversationId,
         direction: parsed.direction,
-        senderRole: parsed.direction === 'outbound' ? 'agent' : classified.bodyType === 'system' ? 'system' : 'buyer',
+        senderRole: parsed.direction === 'outbound' ? 'agent' : classified.bodyType === 'system' ? 'system' : await xianyuMessageSenderRole(this.store, adminId, accountId, parsed.senderRef, parsed.itemRef),
+        senderRef: parsed.senderRef,
+        productRef: parsed.itemRef,
         bodyType: classified.bodyType,
         bodyText: parsed.bodyText,
         bodyRef: parsed.bodyRef,
@@ -176,9 +185,9 @@ export class XianyuImService {
     return this.withSendLock(accountId, conversationId, () => this.sendExternalTextLocked(adminId, accountId, conversationId, text, requestId, traceId));
   }
 
-  async sendAutoReplyText(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string): Promise<{ externalMessageRef?: string }> {
-    if (this.ownerClient) return this.ownerClient.call('sendAutoReplyText', [adminId, accountId, conversationId, text, requestId, traceId]);
-    return this.withSendLock(accountId, conversationId, () => this.sendExternalTextLocked(adminId, accountId, conversationId, text, requestId, traceId, true));
+  async sendAutoReplyText(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, inboundMessageId?: string): Promise<{ externalMessageRef?: string }> {
+    if (this.ownerClient) return this.ownerClient.call('sendAutoReplyText', [adminId, accountId, conversationId, text, requestId, traceId, inboundMessageId]);
+    return this.withSendLock(accountId, conversationId, () => this.sendExternalTextLocked(adminId, accountId, conversationId, text, requestId, traceId, true, inboundMessageId));
   }
 
   private async withSendLock<T>(accountId: string, conversationId: string, work: () => Promise<T>): Promise<T> {
@@ -192,21 +201,26 @@ export class XianyuImService {
     }
   }
 
-  private async sendExternalTextLocked(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, autoReply = false): Promise<{ externalMessageRef?: string }> {
+  private async sendExternalTextLocked(adminId: string, accountId: string, conversationId: string, text: string, requestId: string, traceId: string, autoReply = false, inboundMessageId?: string): Promise<{ externalMessageRef?: string }> {
     const normalizedText = text.trim();
     if (!normalizedText) throw new ServiceError(422, 'VALIDATION_FAILED', 'text is required');
     const conversation = await prepareImSend(() => this.getConversation(adminId, accountId, conversationId));
     const externalRef = conversation.externalConversationRef;
     if (!externalRef) throw new XianyuImSendNotStartedError(new ServiceError(409, 'EXTERNAL_CONVERSATION_MISSING', 'conversation is not linked to xianyu'));
-    let client = await prepareImSend(() => this.ensureClient(adminId, accountId));
-    const beforeSend = autoReply ? () => {
+    const beforeSend = autoReply ? async () => {
+      try { assertXianyuSystemUserPoolReady(); } catch { throw new ServiceError(503, 'SYSTEM_USERS_CONFIG_UNAVAILABLE', 'System user configuration unavailable'); }
+      if (isXianyuSystemUser(conversation.buyerRef)) throw new ServiceError(409, XIANYU_SYSTEM_USER_IGNORED, 'AI replies to system users are disabled');
+      await this.admission.assertSendAllowed({ adminId, accountId, conversationId, inboundMessageId });
+      // Admission awaits database reads; the runtime pool can change meanwhile.
       try { assertXianyuSystemUserPoolReady(); } catch { throw new ServiceError(503, 'SYSTEM_USERS_CONFIG_UNAVAILABLE', 'System user configuration unavailable'); }
       if (isXianyuSystemUser(conversation.buyerRef)) throw new ServiceError(409, XIANYU_SYSTEM_USER_IGNORED, 'AI replies to system users are disabled');
     } : undefined;
+    await beforeSend?.();
+    let client = await prepareImSend(() => this.ensureClient(adminId, accountId));
     const startedAt = new Date().toISOString();
     let sent: { externalMessageRef?: string };
     try {
-      sent = await this.withAccountFailure(adminId, accountId, () => { beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
+      sent = await this.withAccountFailure(adminId, accountId, async () => { await beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
     } catch (error) {
       if (isAmbiguousImSendError(error)) {
         const recovered = await this.reconcileOutboundSend(adminId, accountId, externalRef, { bodyType: 'text', content: normalizedText, startedAt });
@@ -219,7 +233,7 @@ export class XianyuImService {
       // Refresh once inside bootstrap: a cached token can survive a rejected
       // send, but a second token request can immediately issue another challenge.
       client = await this.ensureClient(adminId, accountId, { forceCredentialRefresh: isValidationTextSendError(error) });
-      sent = await this.withAccountFailure(adminId, accountId, () => { beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
+      sent = await this.withAccountFailure(adminId, accountId, async () => { await beforeSend?.(); return client.sendText(externalRef, conversation.buyerRef, normalizedText, requestId, beforeSend); });
     }
     if (!sent.externalMessageRef) {
       const recovered = await this.reconcileOutboundSend(adminId, accountId, externalRef, { bodyType: 'text', content: normalizedText, startedAt });
@@ -534,7 +548,9 @@ export class XianyuImService {
           adminId,
           conversationId: conversation.id,
           direction: parsed.direction,
-          senderRole: parsed.direction === 'outbound' ? 'agent' : classified.bodyType === 'system' ? 'system' : 'buyer',
+          senderRole: parsed.direction === 'outbound' ? 'agent' : classified.bodyType === 'system' ? 'system' : await xianyuMessageSenderRole(this.store, adminId, accountId, parsed.senderRef, parsed.itemRef),
+          senderRef: parsed.senderRef,
+          productRef: parsed.itemRef,
           bodyType: classified.bodyType,
           bodyText: parsed.bodyText,
           bodyRef: parsed.bodyRef,
@@ -555,6 +571,7 @@ export class XianyuImService {
           } });
         }
         if (!this.autoReply || parsed.direction !== 'inbound' || !['text', 'image'].includes(classified.bodyType)) continue;
+        if (Date.parse(parsed.createdAt) <= await this.getAutoReplyStartedAt(adminId, accountId) || parsed.riskFlags?.includes('source_timestamp_invalid') || importedMessage.message.senderRole !== 'buyer') continue;
         if (latestLocalCreatedAt && parsed.createdAt < latestLocalCreatedAt) continue;
         const inbox = await this.store.enqueueInboundInbox({
           adminId,
@@ -1200,7 +1217,9 @@ export class XianyuImService {
       adminId,
       conversationId: conversation.id,
       direction: effectiveEvent.direction,
-      senderRole: effectiveEvent.direction === 'outbound' ? 'agent' : effectiveEvent.bodyType === 'system' ? 'system' : 'buyer',
+      senderRole: effectiveEvent.direction === 'outbound' ? 'agent' : effectiveEvent.bodyType === 'system' ? 'system' : await xianyuMessageSenderRole(this.store, adminId, effectiveEvent.accountId, effectiveEvent.senderRef, effectiveEvent.itemRef),
+      senderRef: effectiveEvent.senderRef,
+      productRef: effectiveEvent.itemRef,
       bodyType: effectiveEvent.bodyType,
       bodyText: effectiveEvent.bodyText,
       bodyRef: effectiveEvent.assetRef,

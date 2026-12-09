@@ -1,3 +1,4 @@
+import { AutoReplyAdmission, isAutoReplyAdmissionFailure } from './auto-reply-admission.js';
 import { randomUUID } from 'node:crypto';
 import type { AutoReplyOutboxRecord, ConversationRecord, Store } from './domain.js';
 import type { MessageService } from './messages.js';
@@ -17,6 +18,7 @@ export interface AutoReplyOutboxSendInput extends AutoReplySendInput {
 }
 
 export interface AutoReplyOutboxSenderOptions {
+  admission?: AutoReplyAdmission;
   workerId?: string;
   leaseMs?: number;
   retryDelayMs?: number;
@@ -34,6 +36,7 @@ export interface AutoReplyOutboxRecoveryResult {
  * expired lease and reuse the same requestId instead of generating a new send.
  */
 export class ReliableExternalAutoReplySender implements AutoReplySender {
+  private readonly admission: AutoReplyAdmission;
   private readonly workerId: string;
   private readonly leaseMs: number;
   private readonly retryDelayMs: number;
@@ -44,6 +47,7 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     private readonly sendExternal: (input: AutoReplyOutboxSendInput) => Promise<{ externalMessageRef?: string }>,
     options: AutoReplyOutboxSenderOptions = {},
   ) {
+    this.admission = options.admission ?? new AutoReplyAdmission(store);
     this.workerId = options.workerId ?? `auto-reply-send:${process.pid}:${randomUUID()}`;
     this.leaseMs = Math.max(5_000, Math.min(options.leaseMs ?? 30_000, 300_000));
     this.retryDelayMs = Math.max(100, Math.min(options.retryDelayMs ?? 1_000, 60_000));
@@ -95,8 +99,9 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
         const payload = inputForPayload(current.payload);
         try { await this.assertRecipientAllowed(payload); } catch (error) {
           if (errorCode(error) === 'SYSTEM_USERS_CONFIG_UNAVAILABLE') continue;
-          if (errorCode(error) !== XIANYU_SYSTEM_USER_IGNORED) throw error;
-          await this.suppressRun({ ...input, reason: XIANYU_SYSTEM_USER_IGNORED });
+          const code = errorCode(error);
+          if (code !== XIANYU_SYSTEM_USER_IGNORED && !isAutoReplyAdmissionFailure(code)) throw error;
+          await this.suppressRun({ ...input, reason: code });
           continue;
         }
         if (current.status === 'processing' && !leaseExpired(current)) continue;
@@ -140,11 +145,16 @@ export class ReliableExternalAutoReplySender implements AutoReplySender {
     if (!current || current.accountId !== input.accountId) throw new Error('CONVERSATION_NOT_FOUND');
     assertXianyuSystemUserPoolReady();
     if ([input.recipientRef, input.conversation.buyerRef, current.buyerRef].some(isXianyuSystemUser)) throw new Error(XIANYU_SYSTEM_USER_IGNORED);
+    if (input.mode === 'live') {
+      await this.admission.assertSendAllowed({ ...input, conversationId: input.conversation.id });
+      assertXianyuSystemUserPoolReady();
+      if ([input.recipientRef, input.conversation.buyerRef, current.buyerRef].some(isXianyuSystemUser)) throw new Error(XIANYU_SYSTEM_USER_IGNORED);
+    }
   }
 
   private async handleSendFailure(id: string, error: unknown): Promise<void> {
     const code = errorCode(error), errorDigest = digestJson({ code });
-    if (code === XIANYU_SYSTEM_USER_IGNORED) await this.store.deadLetterAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest });
+    if (code === XIANYU_SYSTEM_USER_IGNORED || isAutoReplyAdmissionFailure(code)) await this.store.deadLetterAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest });
     else await this.store.retryAutoReplyOutbox({ id, workerId: this.workerId, errorCode: code, errorDigest, availableAt: new Date(Date.now() + this.retryDelayMs).toISOString() });
   }
 }

@@ -1,5 +1,6 @@
 import type { AutoReplyDecision, AutoReplyOrderContext, AutoReplyProductContext, AutoReplyRunRecord, AutoReplyRunStage, AutoReplyRunStatus, AutoReplyRunUpdate, ConversationRecord, MessageRecord, Store } from './domain.js';
 import type { MessageService } from './messages.js';
+import { AutoReplyAdmission } from './auto-reply-admission.js';
 import { digestJson } from './security.js';
 import { assertXianyuSystemUserPoolReady, isXianyuSystemUser, XIANYU_SYSTEM_USER_IGNORED } from './xianyu-system-users.js';
 import type { AutoReplyRepairCandidateResult, AutoReplyRepairRuntime } from './auto-reply-repair-runtime.js';
@@ -151,6 +152,7 @@ export interface AutoReplyProcessResult {
 }
 
 export interface AutoReplyServiceOptions {
+  admission?: AutoReplyAdmission;
   enabled?: boolean;
   sendMode?: 'simulate' | 'live';
   buyerAllowlist?: string[];
@@ -206,6 +208,7 @@ interface ActiveGenerationTask {
 const ACTIVE_GENERATION_COALESCE_MS = 100;
 
 export class AutoReplyService {
+  private readonly admission: AutoReplyAdmission;
   private readonly enabled: boolean;
   private readonly sendMode: 'simulate' | 'live';
   private readonly buyerAllowlist: string[];
@@ -231,6 +234,7 @@ export class AutoReplyService {
     private readonly audit: (input: { actorId: string; action: string; targetRef?: string; requestId: string; traceId: string; payload: unknown; accountId?: string }) => Promise<string>,
     options: AutoReplyServiceOptions = {},
   ) {
+    this.admission = options.admission ?? new AutoReplyAdmission(store);
     this.enabled = options.enabled ?? true;
     this.sendMode = options.sendMode ?? 'simulate';
     this.buyerAllowlist = [...new Set((options.buyerAllowlist ?? []).map(normalizeBuyerName).filter((value): value is string => Boolean(value)))];
@@ -262,8 +266,9 @@ export class AutoReplyService {
     const inputDigest = digestJson({ inboundMessageId: inboundMessage.id, bodyType: inboundMessage.bodyType, bodyText: inboundMessage.bodyText ?? '' });
     const replay = await this.store.findAutoReplyRunByInboundMessage(input.adminId, inboundMessage.id);
     if (replay) {
-      if (isXianyuSystemUser(conversation.buyerRef)) {
-        await this.sender.suppressRun?.({ adminId: input.adminId, runId: replay.id, reason: XIANYU_SYSTEM_USER_IGNORED });
+      const scopeFailure = isXianyuSystemUser(conversation.buyerRef) ? XIANYU_SYSTEM_USER_IGNORED : await this.admission.failure(input.adminId, conversation, inboundMessage);
+      if (scopeFailure) {
+        await this.sender.suppressRun?.({ adminId: input.adminId, runId: replay.id, reason: scopeFailure });
         const recovered = await this.sender.recoverRun?.({ adminId: input.adminId, runId: replay.id });
         const recoveredOutboundMessageId = recovered?.outboundMessageIds.at(-1);
         if (recoveredOutboundMessageId) {
@@ -271,7 +276,7 @@ export class AutoReplyService {
           return { run: updated ?? replay, inboundMessage, outboundMessage: await this.findMessage(input.adminId, input.conversationId, recoveredOutboundMessageId) };
         }
         // Already persisted sends are history; blocking remaining jobs must not rewrite that fact.
-        const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: [...new Set([...replay.riskFlags, 'xianyu_system_message'])] });
+        const updated = replay.status === 'persisted' ? replay : await this.store.updateAutoReplyRun(replay.id, { status: 'skipped', decision: 'skipped', failureCode: scopeFailure, riskFlags: [...new Set([...replay.riskFlags, ...(scopeFailure === XIANYU_SYSTEM_USER_IGNORED ? ['xianyu_system_message'] : [])])] });
         return { run: updated ?? replay, inboundMessage };
       }
       if (this.sender.recoverRun) {
@@ -379,6 +384,11 @@ export class AutoReplyService {
         return { run: updated ?? run, inboundMessage };
       }
 
+      const scopeFailure = await this.admission.failure(input.adminId, conversation, inboundMessage);
+      if (scopeFailure) {
+        const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: scopeFailure });
+        return { run: updated ?? run, inboundMessage };
+      }
       const buyerName = normalizeBuyerName(input.senderName) ?? normalizeBuyerName(conversation.buyerDisplayName);
       const buyerIdentityKeys = [buyerName, normalizeBuyerName(conversation.buyerRef), normalizeBuyerName(conversation.externalConversationRef)].filter((value): value is string => Boolean(value));
       if (runtime.buyerAllowlist.length > 0 && !buyerIdentityKeys.some((key) => runtime.buyerAllowlist.includes(key))) {
@@ -773,6 +783,15 @@ export class AutoReplyService {
           const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: XIANYU_SYSTEM_USER_IGNORED, riskFlags: [...classification.riskFlags, 'xianyu_system_message'], outboundMessageId: lastOutboundMessageId });
           return { run: updated ?? run, inboundMessage, classification, context, repair };
         }
+        const latestRuntime = await this.resolveRuntimeOptions(input.adminId, conversation.accountId);
+        const scopeFailure = !latestRuntime.enabled || (runtime.sendMode === 'live' && latestRuntime.sendMode !== 'live')
+          ? 'AUTO_REPLY_DISABLED'
+          : currentConversation ? await this.admission.failure(input.adminId, currentConversation, inboundMessage) : 'CONVERSATION_NOT_FOUND';
+        if (scopeFailure) {
+          await this.sender.suppressRun?.({ adminId: input.adminId, runId: run.id, reason: scopeFailure });
+          const updated = await updateRun({ status: 'skipped', decision: 'skipped', failureCode: scopeFailure, outboundMessageId: lastOutboundMessageId });
+          return { run: updated ?? run, inboundMessage, classification, context, repair };
+        }
         const sendRequestId = segments.length > 1 ? `${requestId}:segment:${index + 1}` : requestId;
         const sent = await withAbort(this.sender.send({ adminId: input.adminId, accountId: conversation.accountId, requestId: sendRequestId, conversation, recipientRef: conversation.buyerRef, text: segment, mode: runtime.sendMode, traceId, runId: run.id, inboundMessageId: inboundMessage.id, productRef: context.product?.id, riskFlags: classification.riskFlags, segmentIndex: index, segmentCount: segments.length }), deadline.signal, 'send_wait');
         await this.godView?.emit({
@@ -990,9 +1009,11 @@ export class AutoReplyService {
       const message = allMessages[index]!;
       if (message.direction === 'outbound' && message.senderRole === 'agent' && (message.source === 'ai' || message.source === 'human')) latestAgentReplyIndex = index;
     }
-    const pendingBuyerMessages = allMessages
-      .slice(latestAgentReplyIndex + 1)
-      .filter((message) => message.direction === 'inbound' && message.senderRole === 'buyer' && Boolean(message.bodyText?.trim() || message.bodyRef))
+    const admittedMessages: MessageRecord[] = [];
+    for (const message of allMessages.slice(latestAgentReplyIndex + 1)) {
+      if ((message.bodyText?.trim() || message.bodyRef) && !await this.admission.failure(adminId, conversation, message)) admittedMessages.push(message);
+    }
+    const pendingBuyerMessages = admittedMessages
       .map((message) => ({ id: message.id, direction: message.direction, senderRole: message.senderRole, bodyType: message.bodyType, bodyText: message.bodyText, bodyRef: message.bodyRef, createdAt: message.createdAt }));
     const product = await this.findProduct(adminId, conversation);
     const orders = await this.findOrders(adminId, conversation);

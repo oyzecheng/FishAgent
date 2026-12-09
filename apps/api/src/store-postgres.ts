@@ -508,6 +508,17 @@ export class PostgresStore implements Store {
     const rows = await this.pool.query(`select p.*, (select count(*)::int from products.product_skus sku where sku.product_id=p.id and sku.status <> 'archived') as sku_count, (select count(*)::int from products.asset_refs asset where asset.product_id=p.id and asset.status <> 'archived') as asset_count, ${PRODUCT_COUPON_BATCHES_SELECT} from products.products p where ${where} order by ${sortColumn} ${sortOrder}${sortNulls}, p.id limit $${limitIndex} offset $${offsetIndex}`, [...params, pageSize, (page - 1) * pageSize]);
     return { items: rows.rows.map((row) => this.toProduct(row)), page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
   }
+  async getXianyuItemOwner(adminId: string, accountId: string, itemRef: string): Promise<string | undefined> {
+    if (!(await this.hasAccountScope(adminId, accountId))) return undefined;
+    const result = await this.pool.query('select seller_ref from products.xianyu_item_owners where account_id=$1 and item_ref=$2', [accountId, itemRef]);
+    return result.rows[0]?.seller_ref as string | undefined;
+  }
+
+  async saveXianyuItemOwner(input: { adminId: string; accountId: string; itemRef: string; sellerRef: string }): Promise<void> {
+    if (!(await this.hasAccountScope(input.adminId, input.accountId))) throw new Error('ACCOUNT_SCOPE_FORBIDDEN');
+    await this.pool.query('insert into products.xianyu_item_owners (account_id,item_ref,seller_ref) values ($1,$2,$3) on conflict (account_id,item_ref) do update set seller_ref=excluded.seller_ref,observed_at=now()', [input.accountId, input.itemRef, input.sellerRef]);
+  }
+
   async getAutoReplyProduct(adminId: string, query: AutoReplyProductLookup): Promise<AutoReplyProductContext | undefined> {
     const params: unknown[] = [adminId, query.accountId];
     const conditions = [
@@ -1721,7 +1732,7 @@ export class PostgresStore implements Store {
     return result.rows[0] ? this.toMessage(result.rows[0]) : undefined;
   }
 
-  async reconcileExternalMessage(input: { adminId: string; conversationId: string; externalMessageRef: string; senderRole: MessageRecord['senderRole']; bodyType: MessageRecord['bodyType']; source?: MessageRecord['source']; riskFlags?: string[]; traceId?: string }): Promise<{ message: MessageRecord; event?: ConversationEventRecord } | undefined> {
+  async reconcileExternalMessage(input: { adminId: string; conversationId: string; externalMessageRef: string; senderRole: MessageRecord['senderRole']; senderRef?: string; productRef?: string; bodyType: MessageRecord['bodyType']; source?: MessageRecord['source']; riskFlags?: string[]; traceId?: string }): Promise<{ message: MessageRecord; event?: ConversationEventRecord } | undefined> {
     const conversation = await this.getConversation(input.adminId, input.conversationId);
     if (!conversation) return undefined;
     const client = await this.pool.connect();
@@ -1736,15 +1747,18 @@ export class PostgresStore implements Store {
       const systemUpgrade = current.direction === 'inbound' && input.senderRole === 'system' && input.bodyType === 'system';
       const mergedRiskFlags = [...new Set([...current.riskFlags, ...(input.riskFlags ?? [])])];
       const changed = (systemUpgrade && (current.senderRole !== 'system' || current.bodyType !== 'system' || (input.source && current.source !== input.source)))
+        || (current.direction === 'inbound' && current.senderRole !== 'system' && current.senderRole !== input.senderRole)
+        || (input.senderRef !== undefined && input.senderRef !== current.senderRef)
+        || (input.productRef !== undefined && input.productRef !== current.productRef)
         || mergedRiskFlags.length !== current.riskFlags.length;
       if (!changed) {
         await client.query('commit');
         return { message: current };
       }
-      const senderRole = systemUpgrade ? 'system' : current.senderRole;
+      const senderRole = systemUpgrade ? 'system' : current.direction === 'inbound' && current.senderRole !== 'system' ? input.senderRole : current.senderRole;
       const bodyType = systemUpgrade ? 'system' : current.bodyType;
       const source = systemUpgrade ? (input.source ?? 'system') : current.source;
-      const updatedResult = await client.query('update messages.messages set sender_role=$2,body_type=$3,source=$4,risk_flags=$5::jsonb where id=$1 returning *', [current.id, senderRole, bodyType, source ?? null, JSON.stringify(mergedRiskFlags)]);
+      const updatedResult = await client.query('update messages.messages set sender_role=$2,body_type=$3,source=$4,risk_flags=$5::jsonb,sender_ref=$6,product_ref=$7 where id=$1 returning *', [current.id, senderRole, bodyType, source ?? null, JSON.stringify(mergedRiskFlags), input.senderRef ?? current.senderRef ?? null, input.productRef ?? current.productRef ?? null]);
       const updatedConversationResult = await client.query('update messages.conversations set version=version+1,updated_at=now() where id=$1 returning *', [conversation.id]);
       await client.query('select pg_advisory_xact_lock(hashtext($1))', [conversation.id]);
       const cursorResult = await client.query('select coalesce(max(cursor),0)::bigint + 1 as cursor from messages.events where conversation_id=$1', [conversation.id]);
@@ -1769,7 +1783,7 @@ export class PostgresStore implements Store {
     return this.toConversation(result.rows[0]);
   }
 
-  async createMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef?: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId?: string }): Promise<{ message: MessageRecord; event: ConversationEventRecord }> {
+  async createMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; senderRef?: string; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef?: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId?: string }): Promise<{ message: MessageRecord; event: ConversationEventRecord }> {
     const conversation = await this.getConversation(input.adminId, input.conversationId);
     if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
     if (input.externalMessageRef || (input.externalMessageRefAliases?.length ?? 0) > 0) {
@@ -1786,7 +1800,7 @@ export class PostgresStore implements Store {
       await client.query('begin');
       const id = createId();
       const createdAt = input.createdAt ?? new Date().toISOString();
-      const messageResult = await client.query('insert into messages.messages (id,conversation_id,account_id,direction,sender_role,body_type,body_text,body_ref,external_message_ref,source,order_ref,product_ref,risk_flags,handling_mode,created_at) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15) returning *', [id, conversation.id, conversation.accountId, input.direction, input.senderRole, input.bodyType, input.bodyText ?? null, input.bodyRef ?? null, input.externalMessageRef ?? null, input.source ?? null, input.orderRef ?? null, input.productRef ?? null, JSON.stringify(input.riskFlags ?? []), conversation.handlingMode, createdAt]);
+      const messageResult = await client.query('insert into messages.messages (id,conversation_id,account_id,direction,sender_role,body_type,body_text,body_ref,external_message_ref,source,order_ref,product_ref,risk_flags,handling_mode,created_at,sender_ref) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,$16) returning *', [id, conversation.id, conversation.accountId, input.direction, input.senderRole, input.bodyType, input.bodyText ?? null, input.bodyRef ?? null, input.externalMessageRef ?? null, input.source ?? null, input.orderRef ?? null, input.productRef ?? null, JSON.stringify(input.riskFlags ?? []), conversation.handlingMode, createdAt, input.senderRef ?? null]);
       for (const alias of input.externalMessageRefAliases ?? []) {
         if (!alias || alias === input.externalMessageRef) continue;
         await client.query('insert into messages.message_external_ref_aliases (account_id,conversation_id,message_id,external_message_ref) values ($1,$2,$3,$4) on conflict (account_id,external_message_ref) do nothing', [conversation.accountId, conversation.id, id, alias]);
@@ -2341,9 +2355,10 @@ export class PostgresStore implements Store {
     if (current && current.configVersion !== input.expectedVersion) throw new Error('AUTO_REPLY_AGENT_CONFIG_VERSION_CONFLICT');
     const version = current ? current.configVersion + 1 : 1;
     const result = await this.pool.query(`
-      insert into settings.auto_reply_agent_account_configs (account_id, updated_by_admin_id, config_version, config_json, config_digest)
-      values ($1,$2,$3,$4::jsonb,$5)
-      on conflict (account_id) do update set updated_by_admin_id=excluded.updated_by_admin_id, config_version=excluded.config_version, config_json=excluded.config_json, config_digest=excluded.config_digest, updated_at=now()
+      insert into settings.auto_reply_agent_account_configs as configs (account_id, updated_by_admin_id, config_version, config_json, config_digest, last_disabled_at)
+      values ($1,$2,$3,$4::jsonb,$5,case when not ($4::jsonb->>'enabled')::boolean or $4::jsonb->>'sendMode'<>'live' then clock_timestamp() end)
+      on conflict (account_id) do update set updated_by_admin_id=excluded.updated_by_admin_id, config_version=excluded.config_version, config_json=excluded.config_json, config_digest=excluded.config_digest, updated_at=now(),
+        last_disabled_at=case when not (excluded.config_json->>'enabled')::boolean or excluded.config_json->>'sendMode'<>'live' then clock_timestamp() else configs.last_disabled_at end
       returning *`, [input.accountId, input.adminId, version, JSON.stringify(input.config), input.configDigest]);
     return result.rows[0] ? this.toAutoReplyAgentConfig(result.rows[0]) : undefined;
   }
@@ -2733,7 +2748,7 @@ export class PostgresStore implements Store {
   }
 
   private toConversation(row: Row): ConversationRecord { return { id: String(row.id), accountId: String(row.account_id), externalConversationRef: row.external_conversation_ref ? String(row.external_conversation_ref) : undefined, buyerRef: String(row.buyer_ref), buyerDisplayName: row.buyer_display_name ? String(row.buyer_display_name) : undefined, buyerAvatarUrl: row.buyer_avatar_url ? String(row.buyer_avatar_url) : undefined, itemRef: row.item_ref ? String(row.item_ref) : undefined, itemTitle: row.item_title ? String(row.item_title) : undefined, itemImageUrl: row.item_image_url ? String(row.item_image_url) : undefined, unreadCount: Number(row.unread_count ?? 0), lastMessagePreview: row.last_message_preview ? String(row.last_message_preview) : undefined, lastMessageAt: iso(row.last_message_at), handlingMode: row.handling_mode as ConversationRecord['handlingMode'], version: Number(row.version ?? 1), createdAt: dateIso(row.created_at), updatedAt: dateIso(row.updated_at) }; }
-  private toMessage(row: Row): MessageRecord { const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : []; return { id: String(row.id), conversationId: String(row.conversation_id), accountId: String(row.account_id), direction: row.direction as MessageRecord['direction'], senderRole: row.sender_role as MessageRecord['senderRole'], bodyType: row.body_type as MessageRecord['bodyType'], bodyText: row.body_text ? String(row.body_text) : undefined, bodyRef: row.body_ref ? String(row.body_ref) : undefined, redactionState: row.redaction_state as MessageRecord['redactionState'], status: row.status as MessageRecord['status'], readStatus: Number(row.read_status ?? 0) === 2 ? 2 : 0, readAt: iso(row.read_at), externalMessageRef: row.external_message_ref ? String(row.external_message_ref) : undefined, source: row.source as MessageRecord['source'], orderRef: row.order_ref ? String(row.order_ref) : undefined, productRef: row.product_ref ? String(row.product_ref) : undefined, riskFlags, handlingMode: row.handling_mode as MessageRecord['handlingMode'], createdAt: new Date(String(row.created_at)).toISOString() }; }
+  private toMessage(row: Row): MessageRecord { const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : []; return { id: String(row.id), conversationId: String(row.conversation_id), accountId: String(row.account_id), direction: row.direction as MessageRecord['direction'], senderRole: row.sender_role as MessageRecord['senderRole'], senderRef: row.sender_ref ? String(row.sender_ref) : undefined, bodyType: row.body_type as MessageRecord['bodyType'], bodyText: row.body_text ? String(row.body_text) : undefined, bodyRef: row.body_ref ? String(row.body_ref) : undefined, redactionState: row.redaction_state as MessageRecord['redactionState'], status: row.status as MessageRecord['status'], readStatus: Number(row.read_status ?? 0) === 2 ? 2 : 0, readAt: iso(row.read_at), externalMessageRef: row.external_message_ref ? String(row.external_message_ref) : undefined, source: row.source as MessageRecord['source'], orderRef: row.order_ref ? String(row.order_ref) : undefined, productRef: row.product_ref ? String(row.product_ref) : undefined, riskFlags, handlingMode: row.handling_mode as MessageRecord['handlingMode'], createdAt: new Date(String(row.created_at)).toISOString() }; }
   private toAutoReplyRun(row: Row): AutoReplyRunRecord {
     const riskFlags = Array.isArray(row.risk_flags) ? row.risk_flags.map(String) : [];
     const orderRefs = Array.isArray(row.order_refs) ? row.order_refs.map(String) : [];
@@ -2950,6 +2965,7 @@ export class PostgresStore implements Store {
     return {
       accountId: String(row.account_id),
       updatedByAdminId: row.updated_by_admin_id ? String(row.updated_by_admin_id) : undefined,
+      lastDisabledAt: iso(row.last_disabled_at),
       enabled: Boolean(config.enabled),
       systemPrompt: String(config.systemPrompt ?? ''),
       userPromptTemplate: String(config.userPromptTemplate ?? ''),

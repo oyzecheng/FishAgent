@@ -161,7 +161,7 @@ export class MessageService {
     return events.map((event) => toEventView(event));
   }
 
-  async createMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef?: string; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; requestId: string; traceId: string }): Promise<{ message: MessageVM; event: RealtimeEventVM }> {
+  async createMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; senderRef?: string; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef?: string; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; requestId: string; traceId: string }): Promise<{ message: MessageVM; event: RealtimeEventVM }> {
     const created = await this.store.createMessage(input);
     await this.audit({ actorId: input.adminId, action: 'conversation.message.created', targetRef: created.message.id, requestId: input.requestId, traceId: input.traceId, payload: { direction: created.message.direction, bodyType: created.message.bodyType, source: created.message.source }, accountId: created.message.accountId });
     const event = toEventView(created.event);
@@ -170,7 +170,7 @@ export class MessageService {
     return { message: this.toMessageView(created.message), event };
   }
 
-  async importExternalMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; riskFlags?: string[]; createdAt?: string; traceId: string }): Promise<{ message: MessageVM; event?: RealtimeEventVM; created: boolean }> {
+  async importExternalMessage(input: { adminId: string; conversationId: string; direction: MessageRecord['direction']; senderRole: MessageRecord['senderRole']; senderRef?: string; bodyType: MessageRecord['bodyType']; bodyText?: string; bodyRef?: string; externalMessageRef: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId: string }): Promise<{ message: MessageVM; event?: RealtimeEventVM; created: boolean }> {
     const existing = await this.store.findMessageByExternalRef(input.adminId, input.conversationId, input.externalMessageRef);
     if (existing) {
       const reconciled = await this.store.reconcileExternalMessage({
@@ -178,6 +178,8 @@ export class MessageService {
         conversationId: input.conversationId,
         externalMessageRef: input.externalMessageRef,
         senderRole: input.senderRole,
+        senderRef: input.senderRef,
+        productRef: input.productRef,
         bodyType: input.bodyType,
         source: input.source,
         riskFlags: input.riskFlags,

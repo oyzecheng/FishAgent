@@ -263,7 +263,7 @@ export class XianyuImClient {
     await this.sendLwp('/r/MessageStatus/read', [ids]);
   }
 
-  async sendText(conversationRef: string, recipientRef: string, text: string, requestId?: string, beforeSend?: () => void): Promise<{ externalMessageRef?: string }> {
+  async sendText(conversationRef: string, recipientRef: string, text: string, requestId?: string, beforeSend?: () => void | Promise<void>): Promise<{ externalMessageRef?: string }> {
     const normalizedText = text.trim();
     const cid = stripGoofish(conversationRef);
     const toId = stripGoofish(recipientRef);
@@ -507,13 +507,13 @@ export class XianyuImClient {
     await this.saveCredential?.({ ...this.credential });
   }
 
-  private async sendLwp(lwp: string, body: unknown[], options: { retryAfterReconnect?: boolean; preserveConnectionOnRejection?: boolean; beforeSend?: () => void } = {}): Promise<Record<string, unknown>> {
+  private async sendLwp(lwp: string, body: unknown[], options: { retryAfterReconnect?: boolean; preserveConnectionOnRejection?: boolean; beforeSend?: () => void | Promise<void> } = {}): Promise<Record<string, unknown>> {
     const retryAfterReconnect = options.retryAfterReconnect ?? true;
     if (!this.connected) await this.connect();
     const generation = this.connectionGeneration;
     const mid = createMid();
-    // A policy fence runs after connection/refresh, synchronously before the socket write.
-    options.beforeSend?.();
+    // Recheck policy after connection/refresh and immediately before the socket write.
+    await options.beforeSend?.();
     try {
       return await this.sendAndWait(mid, { lwp, headers: { mid }, body });
     } catch (error) {
@@ -536,7 +536,7 @@ export class XianyuImClient {
         throw retryError;
       }
       const retryMid = createMid();
-      options.beforeSend?.();
+      await options.beforeSend?.();
       try { return await this.sendAndWait(retryMid, { lwp, headers: { mid: retryMid }, body }); }
       catch (retryError) { this.setStatus('failed'); await this.notifyFailure(retryError); throw retryError; }
     }
@@ -865,7 +865,7 @@ function parseOperationPushPayload(message: Record<string, unknown>, operation: 
   if (decodedBodyType === 'system') return { quarantine: { reasonCode: 'PUSH_SYSTEM_CONTENT_IGNORED', receivedAt } };
   const bodyType = isXianyuSystemUser(senderRef) ? 'system' : decodedBodyType;
   const timestamp = normalizeTimestamp(
-    content.createAt ?? content.createTime ?? content.createdAt ?? content.timestamp ?? operation.createAt ?? operation.createTime ?? operation.createdAt ?? operation.timestamp ?? sessionInfo.modifyTime ?? message.createTime ?? message.timestamp,
+    content.createAt ?? content.createTime ?? content.createdAt ?? content.timestamp ?? operation.createAt ?? operation.createTime ?? operation.createdAt ?? operation.timestamp,
     receivedAt,
   );
   const sourceOrdering = extractSourceOrdering([message, operation, sessionInfo, content, extensions]);

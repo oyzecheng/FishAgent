@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
 import { AutoReplyService, type AutoReplyContext, type AutoReplySendInput } from '../src/auto-reply.js';
@@ -27,7 +28,8 @@ async function bootRuntime(label: string, sendDelaySeconds = 1) {
   await runtime.listen();
   const boot = await runtime.auth.bootstrap({ email: `${label}@example.com`, password: 'password-123', displayName: label });
   const account = await runtime.store.createAccount({ adminId: boot.admin.id, platform: 'xianyu', sellerRef: `${label}-seller` });
-  const conversation = await runtime.store.createConversation({ adminId: boot.admin.id, accountId: account.id, buyerRef: `${label}-buyer`, buyerDisplayName: '买家', externalConversationRef: `${label}-conversation` });
+  const conversation = await runtime.store.createConversation({ adminId: boot.admin.id, accountId: account.id, buyerRef: 'buyer', buyerDisplayName: '买家', externalConversationRef: `${label}-conversation` });
+  await buyerMessageIdentity(runtime.store, boot.admin.id, conversation.id);
   return { runtime, adminId: boot.admin.id, account, conversation };
 }
 
@@ -37,6 +39,7 @@ function inbound(accountId: string, conversationRef: string, ref: string, text: 
     externalConversationRef: conversationRef,
     externalMessageRef: ref,
     senderRef: 'buyer',
+    itemRef: 'fixture-owned-item',
     senderName: '买家',
     direction: 'inbound' as const,
     bodyType: 'text' as const,
@@ -85,9 +88,9 @@ test('three messages already imported before processing produce one aggregate re
       },
     });
     const messages = await Promise.all([
-      runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '3+3等于几', source: 'system', externalMessageRef: 'takeover-three-imported-1.PNM' }),
-      runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '4+4呢', source: 'system', externalMessageRef: 'takeover-three-imported-2.PNM' }),
-      runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '5+5呢', source: 'system', externalMessageRef: 'takeover-three-imported-3.PNM' }),
+      runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '3+3等于几', source: 'system', externalMessageRef: 'takeover-three-imported-1.PNM' }),
+      runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '4+4呢', source: 'system', externalMessageRef: 'takeover-three-imported-2.PNM' }),
+      runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '5+5呢', source: 'system', externalMessageRef: 'takeover-three-imported-3.PNM' }),
     ]);
     const results = await Promise.all(messages.map((entry) => service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: entry.message.id, senderName: '买家' })));
     const stored = await runtime.messages.listMessages(adminId, conversation.id, { limit: 50 });
@@ -125,9 +128,9 @@ test('separate auto-reply workers coalesce the same initial takeover window', { 
     const serviceA = createService('a');
     const serviceB = createService('b');
     const imported = await Promise.all([
-      runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '3+3等于几', source: 'system', externalMessageRef: 'takeover-cross-worker-1.PNM' }),
-      runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '4+4呢', source: 'system', externalMessageRef: 'takeover-cross-worker-2.PNM' }),
-      runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '5+5呢', source: 'system', externalMessageRef: 'takeover-cross-worker-3.PNM' }),
+      runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '3+3等于几', source: 'system', externalMessageRef: 'takeover-cross-worker-1.PNM' }),
+      runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '4+4呢', source: 'system', externalMessageRef: 'takeover-cross-worker-2.PNM' }),
+      runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '5+5呢', source: 'system', externalMessageRef: 'takeover-cross-worker-3.PNM' }),
     ]);
     const [first, second, third] = await Promise.all([
       serviceA.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: imported[0]!.message.id, senderName: '买家' }),
@@ -167,10 +170,10 @@ test('takeover window gives the generator the full buyer conversation before sen
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一个问题', source: 'system', externalMessageRef: 'takeover-context-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一个问题', source: 'system', externalMessageRef: 'takeover-context-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(100);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第二个问题', source: 'system', externalMessageRef: 'takeover-context-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第二个问题', source: 'system', externalMessageRef: 'takeover-context-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     await Promise.all([firstRun, secondRun]);
     assert.equal(sends, 1);
@@ -193,7 +196,7 @@ test('active takeover does not skip a message arriving after an AI send when del
     runtime.messages.createMessage = async (input) => {
       const created = await originalCreateMessage(input);
       if (input.direction === 'outbound' && input.source === 'ai' && !secondRunPromise) {
-        const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '自动回复发出后到达的问题', source: 'system', externalMessageRef: 'active-after-send-race-2.PNM' });
+        const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '自动回复发出后到达的问题', source: 'system', externalMessageRef: 'active-after-send-race-2.PNM' });
         secondRunPromise = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
       }
       return created;
@@ -209,7 +212,7 @@ test('active takeover does not skip a message arriving after an AI send when del
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'active-after-send-race-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'active-after-send-race-1.PNM' });
     const firstResult = await service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     assert.ok(secondRunPromise);
     const secondResult = await secondRunPromise;
@@ -223,10 +226,12 @@ test('active takeover does not skip a message arriving after an AI send when del
 
 test('takeover context follows conversation event order when buyer timestamps are out of order', { concurrency: false }, async () => {
   const { runtime, adminId, conversation } = await bootRuntime('takeover-event-order', 0);
+  const at = Date.now();
+  await wait(20);
   try {
-    await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'outbound', senderRole: 'agent', bodyType: 'text', bodyText: '之前的自动回复', source: 'ai', createdAt: '2026-09-26T00:00:10.000Z' });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '时间戳偏早的第一个问题', source: 'system', externalMessageRef: 'takeover-event-order-1.PNM', createdAt: '2026-09-26T00:00:05.000Z' });
-    await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '时间戳偏早的第二个问题', source: 'system', externalMessageRef: 'takeover-event-order-2.PNM', createdAt: '2026-09-26T00:00:06.000Z' });
+    await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'outbound', senderRole: 'agent', bodyType: 'text', bodyText: '之前的自动回复', source: 'ai', createdAt: new Date(at + 10).toISOString() });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '时间戳偏早的第一个问题', source: 'system', externalMessageRef: 'takeover-event-order-1.PNM', createdAt: new Date(at + 5).toISOString() });
+    await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '时间戳偏早的第二个问题', source: 'system', externalMessageRef: 'takeover-event-order-2.PNM', createdAt: new Date(at + 6).toISOString() });
     let seenPending: string[] = [];
     const service = new AutoReplyService(runtime.store, runtime.messages, async () => 'takeover-event-order-audit', {
       sendMode: 'simulate',
@@ -267,10 +272,10 @@ test('takeover window refreshes the context when a buyer message arrives during 
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(100);
-    await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成期间的第二个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-2.PNM' });
+    await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成期间的第二个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-2.PNM' });
     await firstRun;
     assert.equal(seenContexts.length, 1);
     assert.ok(seenContexts[0]?.includes('第一个问题'));
@@ -307,10 +312,10 @@ test('active takeover coalesces messages received while the agent is generating'
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(20);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第二个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第二个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     await new Promise((resolve) => generationStartedPromise.then(resolve));
     releaseGeneration();
@@ -355,10 +360,10 @@ test('active takeover refreshes the model context when a message arrives after g
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await new Promise((resolve) => generationStartedPromise.then(resolve));
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成开始后的第二个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成开始后的第二个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     releaseFirstGeneration();
     const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
@@ -393,7 +398,7 @@ test('active takeover does not lose a buyer message that arrives during sending'
       sender: {
         send: async (input: AutoReplySendInput) => {
           if (!secondRunPromise) {
-            const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送阶段到达的第二个问题', source: 'system', externalMessageRef: 'active-send-race-2.PNM' });
+            const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送阶段到达的第二个问题', source: 'system', externalMessageRef: 'active-send-race-2.PNM' });
             secondRunPromise = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
           }
           return { outcome: 'simulated' as const, externalMessageRef: `active-send-race-${input.segmentIndex ?? 0}` };
@@ -401,7 +406,7 @@ test('active takeover does not lose a buyer message that arrives during sending'
       },
     };
     service = new AutoReplyService(runtime.store, runtime.messages, async () => 'active-send-race-audit', serviceOptions);
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送前的第一个问题', source: 'system', externalMessageRef: 'active-send-race-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送前的第一个问题', source: 'system', externalMessageRef: 'active-send-race-1.PNM' });
     const firstResult = await service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     assert.ok(secondRunPromise);
     const secondResult = await secondRunPromise;
@@ -438,10 +443,10 @@ test('active takeover retries a coalesced buyer message when the leader generati
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'active-generation-failure-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'active-generation-failure-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(20);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '失败期间的第二个问题', source: 'system', externalMessageRef: 'active-generation-failure-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '失败期间的第二个问题', source: 'system', externalMessageRef: 'active-generation-failure-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     releaseFirstGeneration();
     const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
@@ -471,10 +476,10 @@ test('initial takeover retries a coalesced buyer message when the leader generat
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口首个问题', source: 'system', externalMessageRef: 'initial-generation-failure-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口首个问题', source: 'system', externalMessageRef: 'initial-generation-failure-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(100);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口失败期间的第二个问题', source: 'system', externalMessageRef: 'initial-generation-failure-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口失败期间的第二个问题', source: 'system', externalMessageRef: 'initial-generation-failure-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
     const messages = await runtime.messages.listMessages(adminId, conversation.id, { limit: 50 });
@@ -505,10 +510,10 @@ test('takeover window refreshes the context when a buyer message arrives during 
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '第一个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(100);
-    await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成期间的第二个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-2.PNM' });
+    await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成期间的第二个问题', source: 'system', externalMessageRef: 'takeover-generation-aggregate-2.PNM' });
     await firstRun;
     assert.equal(seenContexts.length, 1);
     assert.ok(seenContexts[0]?.includes('第一个问题'));
@@ -545,10 +550,10 @@ test('active takeover coalesces messages received while the agent is generating'
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(20);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第二个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第二个问题', source: 'system', externalMessageRef: 'active-generation-aggregate-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     await new Promise((resolve) => generationStartedPromise.then(resolve));
     releaseGeneration();
@@ -593,10 +598,10 @@ test('active takeover refreshes the model context when a message arrives after g
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '接管后的第一个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await new Promise((resolve) => generationStartedPromise.then(resolve));
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成开始后的第二个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '生成开始后的第二个问题', source: 'system', externalMessageRef: 'active-generation-late-arrival-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     releaseFirstGeneration();
     const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
@@ -631,7 +636,7 @@ test('active takeover does not lose a buyer message that arrives during sending'
       sender: {
         send: async (input: AutoReplySendInput) => {
           if (!secondRunPromise) {
-            const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送阶段到达的第二个问题', source: 'system', externalMessageRef: 'active-send-race-2.PNM' });
+            const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送阶段到达的第二个问题', source: 'system', externalMessageRef: 'active-send-race-2.PNM' });
             secondRunPromise = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
           }
           return { outcome: 'simulated' as const, externalMessageRef: `active-send-race-${input.segmentIndex ?? 0}` };
@@ -639,7 +644,7 @@ test('active takeover does not lose a buyer message that arrives during sending'
       },
     };
     service = new AutoReplyService(runtime.store, runtime.messages, async () => 'active-send-race-audit', serviceOptions);
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送前的第一个问题', source: 'system', externalMessageRef: 'active-send-race-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '发送前的第一个问题', source: 'system', externalMessageRef: 'active-send-race-1.PNM' });
     const firstResult = await service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     assert.ok(secondRunPromise);
     const secondResult = await secondRunPromise;
@@ -676,10 +681,10 @@ test('active takeover retries a coalesced buyer message when the leader generati
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'active-generation-failure-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'active-generation-failure-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(20);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '失败期间的第二个问题', source: 'system', externalMessageRef: 'active-generation-failure-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '失败期间的第二个问题', source: 'system', externalMessageRef: 'active-generation-failure-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     releaseFirstGeneration();
     const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
@@ -709,10 +714,10 @@ test('initial takeover retries a coalesced buyer message when the leader generat
         },
       },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口首个问题', source: 'system', externalMessageRef: 'initial-generation-failure-1.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口首个问题', source: 'system', externalMessageRef: 'initial-generation-failure-1.PNM' });
     const firstRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     await wait(100);
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口失败期间的第二个问题', source: 'system', externalMessageRef: 'initial-generation-failure-2.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '窗口失败期间的第二个问题', source: 'system', externalMessageRef: 'initial-generation-failure-2.PNM' });
     const secondRun = service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: second.message.id, senderName: '买家' });
     const [firstResult, secondResult] = await Promise.all([firstRun, secondRun]);
     const messages = await runtime.messages.listMessages(adminId, conversation.id, { limit: 50 });
@@ -909,7 +914,7 @@ test('active takeover remains effective after the auto-reply service is recreate
       sendDelaySeconds: 2,
       debounceMs: 30_000,
     });
-    const inboundMessage = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '重启后的新问题', source: 'system', externalMessageRef: 'takeover-restart-2.PNM' });
+    const inboundMessage = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '重启后的新问题', source: 'system', externalMessageRef: 'takeover-restart-2.PNM' });
     const startedAt = Date.now();
     const result = await restartedService.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: inboundMessage.message.id, senderName: '买家' });
     assert.ok(Date.now() - startedAt < 1_000, 'persisted AI takeover should not wait again after service recreation');
@@ -928,8 +933,8 @@ test('persisted takeover coverage coalesces a queued message after service recre
       sendDelaySeconds: 0,
       generator: { generate: async () => '已覆盖窗口内全部问题。' },
     });
-    const first = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'takeover-restart-coverage-1.PNM' });
-    const second = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '排队期间的第二个问题', source: 'system', externalMessageRef: 'takeover-restart-coverage-2.PNM' });
+    const first = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '首个问题', source: 'system', externalMessageRef: 'takeover-restart-coverage-1.PNM' });
+    const second = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '排队期间的第二个问题', source: 'system', externalMessageRef: 'takeover-restart-coverage-2.PNM' });
     const firstResult = await service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: first.message.id, senderName: '买家' });
     assert.equal(firstResult.run.status, 'persisted');
     const restartedService = new AutoReplyService(runtime.store, runtime.messages, async () => 'takeover-restart-coverage-audit-2', {
@@ -977,7 +982,7 @@ test('human intervention during segmented sending stops remaining AI segments', 
         },
       },
     });
-    const inboundMessage = await runtime.store.createMessage({ adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请详细说明', source: 'system', externalMessageRef: 'takeover-segment-inbound.PNM' });
+    const inboundMessage = await runtime.store.createMessage({ ...await buyerMessageIdentity(runtime.store, adminId, conversation.id), adminId, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '请详细说明', source: 'system', externalMessageRef: 'takeover-segment-inbound.PNM' });
     const result = await service.processInbound({ adminId, conversationId: conversation.id, inboundMessageId: inboundMessage.message.id, senderName: '买家' });
     const messages = await runtime.messages.listMessages(adminId, conversation.id, { limit: 50 });
     assert.equal(result.run.failureCode, 'AUTO_REPLY_CANCELLED_BY_HUMAN_REPLY', JSON.stringify({ status: result.run.status, decision: result.run.decision, failureCode: result.run.failureCode, messages: messages.items.map((message) => ({ direction: message.direction, senderRole: message.senderRole, source: message.source, bodyText: message.bodyText })) }));

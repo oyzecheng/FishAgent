@@ -27,7 +27,7 @@ export interface MessageVM {
   conversationId: string;
   accountId: string;
   direction: 'inbound' | 'outbound';
-  senderRole: 'buyer' | 'agent' | 'system';
+  senderRole: 'buyer' | 'seller' | 'unknown' | 'agent' | 'system';
   bodyType: 'text' | 'image' | 'system';
   bodyText?: string;
   bodyRef?: string;

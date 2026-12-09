@@ -313,7 +313,7 @@ export class XianyuMtopClient {
       ...(userId ? { userId } : {}),
     }, { spm_cnt: 'a21ybx.im.0.0' });
     const normalizedPage = mapXianyuProductPage(response.response, Math.max(1, Math.trunc(pageNumber)), Math.min(100, Math.max(1, Math.trunc(pageSize))));
-    return { ...response, ...normalizedPage };
+    return { ...response, ...normalizedPage, items: normalizedPage.items.map((item) => ({ ...item, sellerRef: userId || undefined })) };
   }
 
   async fetchItemsAll(adminId: string, accountId: string, pageSize = 20, maxPages = 20): Promise<{ pages: XianyuItemsPageResult[]; items: ProductSyncPageResult['items']; hasMore: boolean }> {

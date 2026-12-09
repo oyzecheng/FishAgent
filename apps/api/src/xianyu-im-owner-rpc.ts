@@ -5,7 +5,7 @@ import { idempotent, ServiceError } from './services.js';
 import { XianyuImSendNotStartedError, type XianyuImService } from './xianyu-im-service.js';
 
 export const IM_OWNER_RPC_PATH = '/internal/xianyu-im/v1';
-const METHODS = ['isReady', 'startListener', 'resetClient', 'deleteAccountState', 'listConversations', 'listMessages',
+const METHODS = ['getAutoReplyStartedAt', 'isReady', 'startListener', 'resetClient', 'deleteAccountState', 'listConversations', 'listMessages',
   'markConversationRead', 'recoverRecentMessages', 'verifyPartialDeliveryImage', 'sendExternalText', 'sendAutoReplyText', 'sendText', 'sendImage'] as const;
 type Method = typeof METHODS[number];
 type Operations = Pick<XianyuImService, Method>;
@@ -95,8 +95,11 @@ export class XianyuImOwnerServer {
       this.nonces.set(nonce, Date.now() + AUTH_WINDOW_MS * 2);
       const input = JSON.parse(body) as { method: Method; args: unknown[] };
       if (!METHODS.includes(input.method) || !Array.isArray(input.args) || input.args.length < 2
-        || input.args.length > 6 || input.args.slice(0, 2).some(value => typeof value !== 'string' || !value || value.length > 128)) {
+        || input.args.length > (input.method === 'sendAutoReplyText' ? 7 : 6) || input.args.slice(0, 2).some(value => typeof value !== 'string' || !value || value.length > 128)) {
         throw new ServiceError(400, 'IM_OWNER_REQUEST_INVALID', 'Invalid IM operation');
+      }
+      if (input.method === 'sendAutoReplyText' && (typeof input.args[6] !== 'string' || !input.args[6] || input.args[6].length > 128)) {
+        throw new ServiceError(400, 'IM_OWNER_REQUEST_INVALID', 'Automatic reply source message ID required');
       }
       // JSON arrays encode omitted optional parameters as null. Restore their
       // original undefined value so cursor/default-argument behavior survives.

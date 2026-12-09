@@ -28,6 +28,7 @@ test('app wiring shares a separate RPC secret without rotating credential encryp
     api.xianyuIm.isReady = async () => { calls++; return true; };
     assert.equal(await worker.xianyuIm.isReady(admin.id, account.id), true);
     assert.equal(calls, 1);
+    assert.equal(await worker.xianyuIm.getAutoReplyStartedAt(admin.id, account.id), await api.xianyuIm.getAutoReplyStartedAt(admin.id, account.id));
     const wrongClient = new XianyuImOwnerClient(url, 'wrong-secret-that-is-at-least-32-characters');
     await assert.rejects(wrongClient.call('isReady', [admin.id, account.id]), { code: 'IM_OWNER_AUTH_FAILED' });
   } finally {
@@ -39,8 +40,18 @@ test('app wiring shares a separate RPC secret without rotating credential encryp
 test('AI send purpose and policy rejection survive owner RPC while manual sending stays separate', async () => {
   const h = await harness({ sendAutoReplyText: async () => { throw new ServiceError(409, 'XIANYU_SYSTEM_USER_IGNORED', 'AI replies to system users are disabled'); }, sendExternalText: async () => ({ externalMessageRef: 'manual.PNM' }) });
   try {
-    await assert.rejects(() => h.client.call('sendAutoReplyText', [...h.args]), { code: 'XIANYU_SYSTEM_USER_IGNORED' });
+    await assert.rejects(() => h.client.call('sendAutoReplyText', [...h.args, 'inbound-message']), { code: 'XIANYU_SYSTEM_USER_IGNORED' });
     assert.deepEqual(await h.client.call('sendExternalText', [...h.args]), { externalMessageRef: 'manual.PNM' });
+  } finally { await h.close(); }
+});
+
+test('AI owner RPC carries its inbound message ID and rejects a missing source', async () => {
+  let inbound: string | undefined;
+  const h = await harness({ sendAutoReplyText: async (_admin, _account, _conversation, _text, _request, _trace, messageId) => { inbound = messageId; return { externalMessageRef: 'ai.PNM' }; } });
+  try {
+    await h.client.call('sendAutoReplyText', [...h.args, 'inbound-message']);
+    assert.equal(inbound, 'inbound-message');
+    await assert.rejects(h.client.call('sendAutoReplyText', [...h.args]), { code: 'IM_OWNER_REQUEST_INVALID' });
   } finally { await h.close(); }
 });
 

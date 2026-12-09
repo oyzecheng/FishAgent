@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { AutoReplyAdmission } from '../src/auto-reply-admission.js';
+import { DEFAULT_AUTO_REPLY_AGENT_CONFIG } from '../src/auto-reply-agent-settings.js';
+import { buyerMessageIdentity } from './fixtures/auto-reply-buyer.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,9 +25,10 @@ async function fixture(buyerRef = '1400', generator?: AutoReplyGenerator) {
   const store = new MemoryStore();
   const admin = await store.createAdmin({ email: 'system-pool@example.com', passwordHash: 'hash', displayName: 'System pool' });
   const account = await store.createAccount({ adminId: admin.id, platform: 'xianyu', sellerRef: 'seller-test' });
+  await store.upsertAutoReplyAgentConfig({ adminId: admin.id, accountId: account.id, expectedVersion: 0, patch: {}, config: { ...DEFAULT_AUTO_REPLY_AGENT_CONFIG, sendMode: 'live' }, configDigest: 'fixture' });
   const conversation = await store.createConversation({ adminId: admin.id, accountId: account.id, buyerRef, buyerDisplayName: '闲小蜜发来一条新消息', externalConversationRef: 'conv-system-pool' });
   const messages = new MessageService(store, async () => 'audit-test');
-  const inbound = (await messages.createMessage({ adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '小蜜消息', source: 'system', requestId: 'inbound-test', traceId: 'inbound-test' })).message;
+  const inbound = (await messages.createMessage({ ...await buyerMessageIdentity(store, admin.id, conversation.id), adminId: admin.id, conversationId: conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '小蜜消息', source: 'system', requestId: 'inbound-test', traceId: 'inbound-test' })).message;
   let generated = 0, sent = 0;
   const sender = new ReliableExternalAutoReplySender(store, messages, async () => { sent++; return { externalMessageRef: `sent-${sent}.PNM` }; });
   const autoReply = new AutoReplyService(store, messages, async () => 'audit-test', { enabled: true, sendMode: 'live', replySegmentDelayMs: 0, sendDelaySeconds: 0, sender, generator: generator ?? { generate: async () => { generated++; return '您好，有什么需要？'; } } });
@@ -132,7 +136,7 @@ test('invalid cold configuration blocks AI while import and manual message persi
     const manual = await f.messages.createMessage({ adminId: f.admin.id, conversationId: f.conversation.id, direction: 'outbound', senderRole: 'agent', bodyType: 'text', bodyText: '人工消息', source: 'human', requestId: 'manual', traceId: 'manual' });
     assert.equal(manual.message.source, 'human');
     c.put(['1400']);
-    const next = (await f.messages.createMessage({ adminId: f.admin.id, conversationId: f.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '新的问题', source: 'system', requestId: 'next', traceId: 'next' })).message;
+    const next = (await f.messages.createMessage({ ...await buyerMessageIdentity(f.store, f.admin.id, f.conversation.id), adminId: f.admin.id, conversationId: f.conversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '新的问题', source: 'system', requestId: 'next', traceId: 'next' })).message;
     assert.equal((await f.autoReply.processInbound({ ...f.input, inboundMessageId: next.messageId })).run.status, 'persisted');
   } finally { c.close(); }
 });
@@ -142,7 +146,7 @@ test('successful external sends reconcile history after pool addition, including
   try {
     const f = await fixture('2400');
     const run = await f.store.createAutoReplyRun({ adminId: f.admin.id, accountId: f.account.id, conversationId: f.conversation.id, inboundMessageId: f.inbound.messageId, intent: 'general', status: 'generated', decision: 'replied', inputDigest: 'digest' });
-    const input = { adminId: f.admin.id, accountId: f.account.id, conversation: f.conversation, recipientRef: '2400', text: '已成功提交平台', requestId: 'success-before-crash', traceId: 'success', runId: run.id, mode: 'live' as const };
+    const input = { adminId: f.admin.id, accountId: f.account.id, conversation: f.conversation, recipientRef: '2400', text: '已成功提交平台', requestId: 'success-before-crash', traceId: 'success', runId: run.id, inboundMessageId: f.inbound.messageId, mode: 'live' as const };
     await f.sender.send(input);
     c.put(['1400', '2400']);
     const replay = await f.autoReply.processInbound(f.input);
@@ -162,7 +166,7 @@ test('AI owner fences hot additions while waiting for connection; manual send re
     let writes = 0;
     const service = new XianyuImService(f.store, {} as never, f.messages);
     (service as unknown as { ensureClient: () => Promise<unknown> }).ensureClient = async () => { c.put(['1400', '2400']); return { sendText: async () => { writes++; return { externalMessageRef: 'manual.PNM' }; } }; };
-    await assert.rejects(() => service.sendAutoReplyText(f.admin.id, f.account.id, f.conversation.id, 'AI', 'ai-owner', 'ai-owner'), { code: 'XIANYU_SYSTEM_USER_IGNORED' });
+    await assert.rejects(() => service.sendAutoReplyText(f.admin.id, f.account.id, f.conversation.id, 'AI', 'ai-owner', 'ai-owner', f.inbound.messageId), { code: 'XIANYU_SYSTEM_USER_IGNORED' });
     assert.equal(writes, 0);
     assert.equal((await f.store.getAccount(f.admin.id, f.account.id))?.status, 'connected');
     assert.deepEqual(await f.store.listAccountVerificationRisks(f.admin.id, f.account.id), []);
@@ -170,6 +174,31 @@ test('AI owner fences hot additions while waiting for connection; manual send re
     assert.equal(writes, 1);
   } finally { c.close(); }
 });
+
+for (const boundary of ['outbox', 'owner'] as const) {
+  test(`pool addition during final ${boundary} admission blocks the platform write`, async () => {
+    const c = config();
+    try {
+      const f = await fixture('2400');
+      let writes = 0, checks = 0;
+      const service = new XianyuImService(f.store, {} as never, f.messages);
+      (service as unknown as { ensureClient: () => Promise<unknown> }).ensureClient = async () => ({ sendText: async (_conversation: string, _recipient: string, _text: string, _request: string, beforeSend: () => Promise<void>) => { await beforeSend(); writes++; return { externalMessageRef: 'must-not-send.PNM' }; } });
+      const target = boundary === 'owner' ? service : f.sender;
+      const admission = (target as unknown as { admission: AutoReplyAdmission }).admission;
+      const check = admission.assertSendAllowed.bind(admission);
+      admission.assertSendAllowed = async input => {
+        await check(input);
+        if (++checks === (boundary === 'owner' ? 3 : 1)) c.put(['1400', '2400']);
+      };
+      const work = boundary === 'owner'
+        ? () => service.sendAutoReplyText(f.admin.id, f.account.id, f.conversation.id, 'AI', 'hot-admission', 'hot-admission', f.inbound.messageId)
+        : () => f.sender.send({ adminId: f.admin.id, accountId: f.account.id, conversation: f.conversation, inboundMessageId: f.inbound.messageId, requestId: 'hot-admission', traceId: 'hot-admission', text: 'AI', mode: 'live' });
+      await assert.rejects(work, /AI replies to system users are disabled|XIANYU_SYSTEM_USER_IGNORED/);
+      assert.equal(writes + f.counts().sent, 0);
+      assert.equal(checks, boundary === 'owner' ? 3 : 1);
+    } finally { c.close(); }
+  });
+}
 
 test('unavailable configuration rejects an AI send without marking the platform account unhealthy', async () => {
   const c = config();
@@ -179,7 +208,7 @@ test('unavailable configuration rejects an AI send without marking the platform 
     writeFileSync(c.path, '{}');
     const service = new XianyuImService(f.store, {} as never, f.messages);
     (service as unknown as { ensureClient: () => Promise<unknown> }).ensureClient = async () => ({ sendText: async () => { throw new Error('must never write'); } });
-    await assert.rejects(() => service.sendAutoReplyText(f.admin.id, f.account.id, f.conversation.id, 'AI', 'config-error', 'config-error'), { code: 'SYSTEM_USERS_CONFIG_UNAVAILABLE' });
+    await assert.rejects(() => service.sendAutoReplyText(f.admin.id, f.account.id, f.conversation.id, 'AI', 'config-error', 'config-error', f.inbound.messageId), { code: 'SYSTEM_USERS_CONFIG_UNAVAILABLE' });
     assert.equal((await f.store.getAccount(f.admin.id, f.account.id))?.status, 'connected');
     assert.deepEqual(await f.store.listAccountVerificationRisks(f.admin.id, f.account.id), []);
   } finally { c.close(); }

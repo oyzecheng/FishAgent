@@ -497,6 +497,7 @@ export class ProductSyncService {
     }
     for (const syncedItem of syncedItems) {
       const upserted = await this.store.upsertExternalProduct({ adminId: input.adminId, accountId: input.accountId, item: syncedItem, syncedAt });
+      if (syncedItem.sellerRef) await this.store.saveXianyuItemOwner({ adminId: input.adminId, accountId: input.accountId, itemRef: syncedItem.externalProductRef, sellerRef: syncedItem.sellerRef });
       products.push(upserted.product);
       if (upserted.action === 'created') createdCount += 1;
       else if (upserted.action === 'updated') updatedCount += 1;

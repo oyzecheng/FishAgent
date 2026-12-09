@@ -17,7 +17,7 @@ export type CouponReservationPurpose = 'delivery' | 'gift';
 export type CouponReservationStatus = 'reserved' | 'committed' | 'released' | 'expired' | 'quarantined';
 export type ConversationHandlingMode = 'ai' | 'human';
 export type MessageDirection = 'inbound' | 'outbound';
-export type MessageSenderRole = 'buyer' | 'agent' | 'system';
+export type MessageSenderRole = 'buyer' | 'seller' | 'unknown' | 'agent' | 'system';
 export type MessageBodyType = 'text' | 'image' | 'system';
 export type MessageStatus = 'created';
 export type MessageReadStatus = 0 | 2;
@@ -142,6 +142,8 @@ export interface ProductRecord {
 
 export interface XianyuProductItem {
   externalProductRef: string;
+  /** Platform user whose own-item list produced this entry. */
+  sellerRef?: string;
   /** All stable item id candidates seen in the list card. */
   externalProductRefs?: string[];
   title: string;
@@ -683,6 +685,7 @@ export interface MessageRecord {
   accountId: string;
   direction: MessageDirection;
   senderRole: MessageSenderRole;
+  senderRef?: string;
   bodyType: MessageBodyType;
   bodyText?: string;
   bodyRef?: string;
@@ -1092,6 +1095,7 @@ export interface AutoReplyAgentConfig {
 
 export interface AutoReplyAgentConfigRecord extends AutoReplyAgentConfig {
   accountId: string;
+  lastDisabledAt?: string;
   updatedByAdminId?: string;
   configVersion: number;
   configDigest: string;
@@ -1544,6 +1548,8 @@ export interface Store {
   getExecutionOutboxById(scope: string, id: string): Promise<AutoReplyOutboxRecord | undefined>;
   requeueExecutionOutbox(input: { scope: string; id: string; availableAt?: string }): Promise<AutoReplyOutboxRecord | undefined>;
   listProducts(adminId: string, query: ProductListQuery): Promise<ProductListResult>;
+  getXianyuItemOwner(adminId: string, accountId: string, itemRef: string): Promise<string | undefined>;
+  saveXianyuItemOwner(input: { adminId: string; accountId: string; itemRef: string; sellerRef: string }): Promise<void>;
   getAutoReplyProduct(adminId: string, query: AutoReplyProductLookup): Promise<AutoReplyProductContext | undefined>;
   listAutoReplyProducts(adminId: string, query: AutoReplyProductListQuery): Promise<AutoReplyProductListResult>;
   getProduct(adminId: string, productId: string): Promise<ProductRecord | undefined>;
@@ -1630,9 +1636,9 @@ export interface Store {
   listAutoReplyMessages(adminId: string, conversationId: string, query: AutoReplyMessageListQuery): Promise<AutoReplyMessageListResult>;
   listConversationEvents(adminId: string, conversationId: string, afterCursor: number, limit: number): Promise<ConversationEventRecord[]>;
   findMessageByExternalRef(adminId: string, conversationId: string, externalMessageRef: string): Promise<MessageRecord | undefined>;
-  reconcileExternalMessage(input: { adminId: string; conversationId: string; externalMessageRef: string; senderRole: MessageSenderRole; bodyType: MessageBodyType; source?: MessageRecord['source']; riskFlags?: string[]; traceId?: string }): Promise<{ message: MessageRecord; event?: ConversationEventRecord } | undefined>;
+  reconcileExternalMessage(input: { adminId: string; conversationId: string; externalMessageRef: string; senderRole: MessageSenderRole; senderRef?: string; productRef?: string; bodyType: MessageBodyType; source?: MessageRecord['source']; riskFlags?: string[]; traceId?: string }): Promise<{ message: MessageRecord; event?: ConversationEventRecord } | undefined>;
   createConversation(input: { adminId: string; accountId: string; buyerRef: string; buyerDisplayName?: string; buyerAvatarUrl?: string; itemRef?: string; itemTitle?: string; itemImageUrl?: string; externalConversationRef?: string }): Promise<ConversationRecord>;
-  createMessage(input: { adminId: string; conversationId: string; direction: MessageDirection; senderRole: MessageSenderRole; bodyType: MessageBodyType; bodyText?: string; bodyRef?: string; externalMessageRef?: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId?: string }): Promise<{ message: MessageRecord; event: ConversationEventRecord }>;
+  createMessage(input: { adminId: string; conversationId: string; direction: MessageDirection; senderRole: MessageSenderRole; senderRef?: string; bodyType: MessageBodyType; bodyText?: string; bodyRef?: string; externalMessageRef?: string; externalMessageRefAliases?: string[]; source?: MessageRecord['source']; orderRef?: string; productRef?: string; riskFlags?: string[]; createdAt?: string; traceId?: string }): Promise<{ message: MessageRecord; event: ConversationEventRecord }>;
   createAutoReplyRun(input: { adminId: string; accountId: string; conversationId: string; inboundMessageId: string; intent: string; decision: AutoReplyDecision; status: AutoReplyRunStatus; riskFlags?: string[]; productId?: string; orderRefs?: string[]; inputDigest: string; contextDigest?: string; replyDigest?: string; senderOutcome?: AutoReplyRunRecord['senderOutcome']; outboundMessageId?: string; failureCode?: string }): Promise<AutoReplyRunRecord>;
   updateAutoReplyRun(id: string, patch: AutoReplyRunUpdate): Promise<AutoReplyRunRecord | undefined>;
   getAutoReplyRun(adminId: string, id: string): Promise<AutoReplyRunRecord | undefined>;

@@ -172,6 +172,10 @@ async function run() {
   await apiRuntime.store.createMessage({ adminId, conversationId: secondConversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'text', bodyText: '搜索商品还有库存吗？', source: 'system', traceId: 'messages-chrome-search-seed', createdAt: '2026-09-20T22:00:01.000Z' });
   await apiRuntime.store.createMessage({ adminId, conversationId: secondConversation.id, direction: 'inbound', senderRole: 'buyer', bodyType: 'image', bodyRef: 'https://cdn.example.com/chat/messages-e2e-image.png', source: 'system', traceId: 'messages-chrome-image-seed', createdAt: '2026-09-20T22:00:02.000Z' });
 
+  for (const senderRole of ['seller', 'unknown']) {
+    await apiRuntime.store.createMessage({ adminId, conversationId: secondConversation.id, direction: 'inbound', senderRole, bodyType: 'text', bodyText: `角色边界 ${senderRole}：仅供人工处理`, source: 'system', traceId: `messages-chrome-${senderRole}` });
+  }
+
   // Create the primary conversation last so the browser deterministically
   // opens it first while the secondary conversation remains unread for the
   // unread-filter assertions below.
@@ -333,6 +337,10 @@ async function run() {
   await evaluate(cdp, 'document.querySelector(".messages-conversation-list button")?.click()');
   await waitFor(async () => String(await evaluate(cdp, 'document.querySelector(".messages-main-header strong")?.textContent')).includes('搜索用户'), 'conversation selection');
   await waitFor(async () => await evaluate(cdp, 'Boolean(document.querySelector(".messages-image-button"))'), 'sent image message');
+  for (const role of ['seller', 'unknown']) {
+    await assertText(cdp, `角色边界 ${role}：仅供人工处理`);
+    assert.equal(await evaluate(cdp, `Array.from(document.querySelectorAll('.messages-bubble-row.inbound')).some(row => row.textContent.includes('角色边界 ${role}：仅供人工处理'))`), true, `${role} messages remain visible in the normal inbound timeline`);
+  }
   const pageTargetsBeforeImagePreview = await cdp.send('Target.getTargets');
   await evaluate(cdp, 'document.querySelector(".messages-image-button")?.click()');
   await waitFor(async () => await evaluate(cdp, 'Boolean(document.querySelector(".messages-image-lightbox[role=\\"dialog\\"]"))'), 'sent image lightbox preview');

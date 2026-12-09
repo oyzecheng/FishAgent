@@ -73,7 +73,7 @@ export interface ConversationSummary {
 export interface ChatMessage {
   messageId: string;
   cid: string;
-  sender: 'buyer' | 'agent' | 'system';
+  sender: 'buyer' | 'seller' | 'unknown' | 'agent' | 'system';
   text: string;
   createdAt: string;
   source?: 'human' | 'ai' | 'system';
