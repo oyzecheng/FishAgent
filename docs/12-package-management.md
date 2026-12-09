@@ -43,7 +43,7 @@ npm run db:migrate
 
 `npm run test:e2e:chrome` 使用本机 Chrome + Chrome DevTools Protocol，验证真实前端入口、Vite 代理、API、Session/CSRF、账号创建、持久化可见结果、二维码授权弹窗，并保存 1440×900 与 390×844 截图证据；不安装 Playwright。若 Chrome 不在默认路径，可设置 `CHROME_PATH`。
 
-Compose 使用 `quay.io/minio/minio:latest`；对象存储宿主端口为 `19000/19001`，不得占用 PRD 参考项目使用的 `localhost:9000`。
+开发 Compose 使用固定摘要的 MinIO `RELEASE.2025-09-07T16-13-09Z` 镜像副本 `ghcr.io/tsouza/cerberus-mirror/minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e`，支持 Linux ARM64、AMD64 和 PPC64LE。Docker Hub 的 `minio/minio` 已不可匿名拉取，Quay 地址也返回未授权；不能使用旧机器的镜像缓存作为首次启动证据。副本由第三方仓库保存，摘要固定镜像内容，不保证仓库持续可用；需要内部镜像源时在 `.env` 设置 `OBJECT_STORAGE_IMAGE`。现有数据卷、服务命令和对象存储宿主端口 `19000/19001` 保持不变，不得占用 PRD 参考项目使用的 `localhost:9000`。本次只修复本地开发启动，生产 Compose 不在变更范围内。
 
 ## 变更规则
 

@@ -23,6 +23,7 @@
 
 | agent_id | slice_id | branch | worktree | owner | created_at | status | merge_commit | cleaned_at | notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `codex-dev-startup` | `dev-startup-minio-20261209` | `codex/dev-startup-minio-fix` | `/Users/ouyang/Projects/FishAgent-dev-startup-fix` | Codex | `2026-12-09 03:00:38 -08:00` | `READY_FOR_MERGE` | `-` | `-` | 用户已要求修复开发启动；独立审核通过，真实镜像下载、Compose 3/3、启动回归12/12、npm ci、typecheck、build、迁移与API/Worker/Web健康及S3读写通过。验证资源已清理；证据见 docs/operations/dev-startup-minio-fix-20261209.md，按PR流程交付。 |
 | `root` | `session-status-correction-20261025` | `codex/session-status-correction-20261025` | `F:\ChenHai\Project\XianYuAgent-session-status-correction-20261025` | Codex `/root` | `2026-10-25 16:13:06 +08:00` | `MERGED` | `136b2d57871a9d4c79d6116727cc9adff35231fb` | `-` | 仅校正验收时区、历史与实时状态的区别及永久入口；不改算法、不导入凭证。发布基于远程 main，排除本地未发布功能。 |
 | root-review-gate | review-automation-gate-fix-20261025 | codex/review-automation-gate-fix | E:/OpenAI/Codex/home/worktrees/review-automation-gate-fix/XianYuAgent | Codex /root | 2026-10-25 +08:00 | MERGED | bb265fa | - | 最终独立组合审核PASS；完整API、101项自动化、PG5项、账号删除18项及合并后101+5复验通过；仅合本地main，未推送；临时测试容器已清理。 |
 | root-invite | invite-registration-20261025 | codex/invite-registration-20261025 | E:/OpenAI/Codex/home/worktrees/invite-registration-20261025/XianYuAgent | Codex /root | 2026-10-25 +08:00 | MERGED | 98eb408 | - | 独立审核最终PASS；Memory/PostgreSQL 邀请生命周期 2/2、PG 依赖资源/共享账号/审计清理回归、API/Web typecheck、Chrome 登录/注册/设置视觉验收证据通过；已合入主线。 |
