@@ -39,6 +39,10 @@ ghcr.io/tsouza/cerberus-mirror/minio/minio@sha256:14cea493d9a34af32f524e538b8346
 
 验证服务、Rex 标签页和隔离 Compose 资源在检查后清理。未执行全量业务测试、真实浏览器 E2E、视觉回归、真实闲鱼操作或生产部署；本次证据仅证明开发启动及对象存储基本读写，不替代业务验收。依赖未变更，未处理 `npm ci` 提示的既有依赖审计告警。
 
+## 合并后复核
+
+修复经 [PR #1](https://github.com/oyzecheng/FishAgent/pull/1) 合入，GitHub 返回 merge commit `5852b7418e53ececc6e5544b0acac463259f37a9`。在干净的原始 `main` 工作区执行 `git fetch origin` 和 `git pull --ff-only origin main` 后，Compose 3/3、配置检查和差异检查通过。再次从原项目目录执行 `npm run dev`，确认 API、Worker、Web 成功启动，API `/healthz`、`/readyz`、前端入口和 MinIO 就绪请求均返回 200。随后停止本次启动的服务并关闭验证标签页，主开发环境数据卷保留。
+
 ## 回滚
 
 通过 revert PR 回滚本次配置和文档变更，保留业务数据卷及原凭证。回滚后无镜像缓存的机器会重新遇到原下载阻塞；也可在 `.env` 设置组织内部保存的、已验证的 MinIO 镜像引用，无需更改代码或迁移数据。
